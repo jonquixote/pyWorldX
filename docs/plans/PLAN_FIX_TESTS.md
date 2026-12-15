@@ -475,3 +475,38 @@ rate-limiting after repeated fetches; the connector's error path behaved
 correctly). The same live test passed in the earlier 1251-passed
 including-network run and at `0d2076f`. Push/PR remains auth-blocked in
 the agent environment (see §11); thresholds file unchanged.
+
+---
+
+## 13. Follow-up sequence on `agent/coverage-network-followups`
+
+PR #5 merged (merge commit `0664246`); this section records the follow-up
+work delegated afterwards ("start from the top, take everything you can
+do"), with a reviewer subagent after each big task.
+
+### Task 1 — coverage gate measured and made enforceable
+
+Repo-wide measurement (offline default suite, Python 3.14 venv,
+`source = pyworldx` per `.coveragerc`, 4761 statements):
+
+| Metric | Measured | Previous threshold | Ratchet floor adopted |
+|---|---:|---:|---:|
+| Lines | 91.72% (4367/4761) | 100 | 90 |
+| Branches | 79.26% (894/1128) | 100 | 78 |
+| Functions (executed) | 86.63% (350/404) | 100 | 85 |
+| Statements | 91.72% | 100 | 90 |
+| Combined (coverage.py) | 89.34% | — (CI fail-under 88) | 88 |
+
+The flat 100% thresholds were unenforceable fiction: no CI coverage step
+existed, `coverage`/`pytest-cov` were not dependencies, and measured
+pyworldx coverage is ~92% lines with pre-existing gaps (e.g.
+`validation/sector_tests.py` 50.85% lines, several 0% stub modules).
+Rather than silently leaving a "blocking" gate that cannot pass, the
+thresholds are now ratchet floors at the measured baseline (minus a
+small margin for environment variance), enforced by the new
+`.github/workflows/coverage.yml` job (PR + manual; py3.12, pipeline
+extras, branch coverage, XML artifact, `--fail-under=88` combined).
+Raise the floors as coverage improves. Touched `data_pipeline` modules
+remain at 100% lines+branches (§12). Threshold changes are confined to
+`.coverage-thresholds.json` + the new workflow; no dependency pins were
+added (`coverage` is installed ad-hoc in CI only, as in the local venv).

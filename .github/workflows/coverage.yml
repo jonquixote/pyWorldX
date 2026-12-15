@@ -1,0 +1,52 @@
+name: Coverage
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  coverage:
+    name: Coverage (pyworldx)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install poetry "coverage>=7,<8"
+          poetry install --extras pipeline
+
+      - name: Run tests under coverage (branch)
+        env:
+          COVERAGE_FILE: .coverage.ci
+        run: poetry run coverage run --branch -m pytest -q
+
+      - name: Coverage summary
+        env:
+          COVERAGE_FILE: .coverage.ci
+        run: |
+          poetry run coverage report >> "$GITHUB_STEP_SUMMARY"
+          poetry run coverage xml -o coverage.xml
+
+      - name: Upload coverage XML
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-xml
+          path: coverage.xml
+
+      # Ratchet gate: combined line+branch coverage must not regress
+      # below the measured baseline (89.34% at introduction; see
+      # docs/plans/PLAN_FIX_TESTS.md section 13). Raise this floor as
+      # coverage improves; do not lower it without updating that record.
+      - name: Fail below the ratchet floor (88%)
+        env:
+          COVERAGE_FILE: .coverage.ci
+        run: poetry run coverage report --fail-under=88
