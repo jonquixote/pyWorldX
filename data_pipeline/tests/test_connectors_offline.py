@@ -119,7 +119,12 @@ class TestNoaaOffline:
 
 
 class TestGcpOffline:
-    CSV = "Country,ISO3,Year,Total\nUnited States,USA,2020,5000\nChina,CHN,2020,10000\n"
+    # Real GCB flat-file header (verified against Zenodo record 14106218).
+    CSV = (
+        '"Country","ISO 3166-1 alpha-3","UN M49","Year","Total"\n'
+        '"United States","USA",840,2020,5000\n'
+        '"China","CHN",156,2020,10000\n'
+    )
 
     def test_success_and_country_filter(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -130,6 +135,9 @@ class TestGcpOffline:
         config = _config(tmp_path)
         result = fetch_gcp(config)
         assert result.status == "success" and result.records_fetched == 2
+        unfiltered = read_raw("gcp_fossil_co2", tmp_path / "raw")
+        assert unfiltered is not None
+        assert set(unfiltered["country_code"]) == {"USA", "CHN"}  # not UNK
 
         filtered = fetch_gcp(config, country="USA")
         assert filtered.status == "success" and filtered.records_fetched == 1
@@ -156,18 +164,25 @@ class TestFredOffline:
     ]}
 
     def test_success(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(
-            "data_pipeline.connectors.fred.requests.get",
-            lambda url, params=None, timeout=None: _FakeResponse(self.PAYLOAD),
-        )
+        calls: list[dict] = []
+
+        def fake_get(url: str, params: dict | None = None, timeout: object = None) -> _FakeResponse:
+            calls.append(params or {})
+            return _FakeResponse(self.PAYLOAD)
+
+        monkeypatch.setattr("data_pipeline.connectors.fred.requests.get", fake_get)
         from data_pipeline.connectors.fred import fetch_fred_series
 
         config = _config(tmp_path, fred_api_key="test-key")
         result = fetch_fred_series(config, series_key="gdp_deflator")
         assert result.status == "success"
         assert result.records_fetched == 2  # "." observation coerced away
+        assert len(calls) == 1  # exactly one request (no duplicate fetch)
+        assert calls[0]["series_id"] == "GDPDEF"
+        assert calls[0]["api_key"] == "test-key"
         df = read_raw("fred_GDPDEF", tmp_path / "raw")
         assert df is not None and set(df["year"]) == {2020, 2021}
+        assert set(df["value"]) == {100.5, 200.5}
 
     def test_missing_api_key_no_network(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -186,23 +201,63 @@ class TestFredOffline:
 
 
 class TestEdgarOffline:
-    def _zip_csv(self) -> bytes:
+    def _zip_xlsx_real_layout(self) -> bytes:
+        # Mimics the real EDGAR workbook: citations sheet first, data
+        # sheet ("TOTALS BY COUNTRY") with preamble rows, header at row 9.
+        xlsx_buf = io.BytesIO()
+        cols = [
+            "IPCC_annex", "C_group_IM24_sh", "Country_code_A3",
+            "Name", "Substance", "Y_2020",
+        ]
+        rows: list[list] = [[None] * len(cols) for _ in range(9)]
+        rows[0] = [
+            "Content:", "Emissions by country and main source category",
+            None, None, None, None,
+        ]
+        rows.append(cols)
+        rows.append(["Non-Annex_I", "Rest Central America", "ABW", "Aruba", "CO2", 25.0])
+        rows.append(["Non-Annex_I", "India +", "AFG", "Afghanistan", "CO2", 1732.0])
+        with pd.ExcelWriter(xlsx_buf, engine="openpyxl") as writer:
+            pd.DataFrame({"Conditions": ["© European Union 2025 ..."]}).to_excel(
+                writer, sheet_name="Citations and references", index=False
+            )
+            pd.DataFrame(rows).to_excel(
+                writer, sheet_name="TOTALS BY COUNTRY", index=False, header=False
+            )
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as zf:
-            zf.writestr("data.csv", "Name,Year,CO2\nUSA,2020,5.0\nCHN,2020,10.0\n")
+            zf.writestr("IEA_EDGAR_CO2_1970_2024.xlsx", xlsx_buf.getvalue())
+            zf.writestr("_readme.html", "<html>readme</html>")
         return buf.getvalue()
 
-    def test_co2_success_from_zip_csv(
+    def test_co2_success_from_real_layout_xlsx(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        _fake_cache(monkeypatch, "edgar", self._zip_csv())
+        _fake_cache(monkeypatch, "edgar", self._zip_xlsx_real_layout())
         from data_pipeline.connectors.edgar import fetch_edgar
 
         result = fetch_edgar(_config(tmp_path), gas="co2")
         assert result.status == "success"
         assert result.records_fetched == 2
         df = read_raw("edgar_co2", tmp_path / "raw")
-        assert df is not None and set(df["name"]) == {"USA", "CHN"}
+        assert df is not None and set(df["name"]) == {"Aruba", "Afghanistan"}
+        assert "© European Union" not in str(df.to_numpy().tolist())
+
+    def test_empty_zip_is_logged_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("_readme.html", "<html>readme</html>")
+        _fake_cache(monkeypatch, "edgar", buf.getvalue())
+        from data_pipeline.connectors.edgar import fetch_edgar
+
+        config = _config(tmp_path)
+        result = fetch_edgar(config, gas="co2")
+        assert result.status == "error"
+        assert "No Excel or CSV" in (result.error_message or "")
+        rows = _fetch_rows(config.metadata_db)
+        assert len(rows) == 1 and rows[0][1] == "error"
 
     def test_unknown_gas_no_network(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -221,17 +276,31 @@ class TestEdgarOffline:
         _fake_cache(monkeypatch, "edgar", b"not a zip")
         from data_pipeline.connectors.edgar import fetch_edgar
 
-        result = fetch_edgar(_config(tmp_path), gas="co2")
+        config = _config(tmp_path)
+        result = fetch_edgar(config, gas="co2")
         assert result.status == "error"
         assert "Could not parse" in (result.error_message or "")
+        rows = _fetch_rows(config.metadata_db)
+        assert len(rows) == 1 and rows[0][1] == "error"
 
 
 def _owid_indicator_payload() -> dict:
+    # Real shape (verified against api.ourworldindata.org): parallel
+    # arrays of equal length; entities are int IDs repeated per year.
     return {
         "values": [1.0, 2.0, 3.0, 4.0],
-        "years": [2020, 2021],
-        "entities": ["USA", "CHN"],
+        "years": [2020, 2021, 2020, 2021],
+        "entities": [28, 28, 211, 211],
     }
+
+
+def _owid_fake_get(url: str, timeout: object = None) -> _FakeResponse:
+    if url.endswith(".metadata.json"):
+        return _FakeResponse({"dimensions": {"entities": {"values": [
+            {"id": 28, "name": "Bangladesh", "code": "BGD"},
+            {"id": 211, "name": "Maldives", "code": "MDV"},
+        ]}}})
+    return _FakeResponse(_owid_indicator_payload())
 
 
 class TestIhmeHmdOffline:
@@ -239,8 +308,7 @@ class TestIhmeHmdOffline:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(
-            "data_pipeline.connectors.ihme_gbd.requests.get",
-            lambda url, timeout=None: _FakeResponse(_owid_indicator_payload()),
+            "data_pipeline.connectors.ihme_gbd.requests.get", _owid_fake_get
         )
         from data_pipeline.connectors.ihme_gbd import fetch_ihme_gbd
 
@@ -251,8 +319,8 @@ class TestIhmeHmdOffline:
         assert df is not None
         pairs = {(r.entity, r.year, r.value) for r in df.itertuples()}
         assert pairs == {
-            ("USA", 2020, 1.0), ("USA", 2021, 2.0),
-            ("CHN", 2020, 3.0), ("CHN", 2021, 4.0),
+            ("Bangladesh", 2020, 1.0), ("Bangladesh", 2021, 2.0),
+            ("Maldives", 2020, 3.0), ("Maldives", 2021, 4.0),
         }
 
     def test_ihme_unknown_indicator_no_network(
@@ -269,15 +337,17 @@ class TestIhmeHmdOffline:
 
     def test_hmd_success(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(
-            "data_pipeline.connectors.hmd.requests.get",
-            lambda url, timeout=None: _FakeResponse(_owid_indicator_payload()),
+            "data_pipeline.connectors.hmd.requests.get", _owid_fake_get
         )
         from data_pipeline.connectors.hmd import fetch_hmd
 
         result = fetch_hmd(_config(tmp_path), indicator="life_expectancy")
         assert result.status == "success"
         assert result.records_fetched == 4
-        assert read_raw("hmd_life_expectancy", tmp_path / "raw") is not None
+        df = read_raw("hmd_life_expectancy", tmp_path / "raw")
+        assert df is not None
+        assert set(df["entity"]) == {"Bangladesh", "Maldives"}
+        assert set(df["value"]) == {1.0, 2.0, 3.0, 4.0}
 
 
 class TestGapminderUnidoOffline:
@@ -300,7 +370,7 @@ class TestGapminderUnidoOffline:
         assert result.status == "success"
         assert result.records_fetched == 2
         df = read_raw("gapminder_population", tmp_path / "raw")
-        assert df is not None and set(df["year"]) == {"2020", "2021"}
+        assert df is not None and set(df["year"]) == {2020, 2021}
         assert set(df["country_code"]) == {"USA"}
 
     def test_unido_success_extracts_indicator_name(
@@ -308,7 +378,7 @@ class TestGapminderUnidoOffline:
     ) -> None:
         payload = [{"page": 1, "name": "x"}, [{
             "countryiso3code": "DEU", "date": "2020", "value": "700",
-            "indicator": {"id": "NV.IND.MANF.CD", "value": "Manufacturing"},
+            "indicator": {"id": "NV.IND.MANF.KD", "value": "Manufacturing"},
         }]]
         monkeypatch.setattr(
             "data_pipeline.connectors.unido.requests.get",
@@ -454,9 +524,10 @@ class TestManualConnectorsOffline:
     def test_comtrade_success_and_empty(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        # Real Comtrade envelope: {"count": ..., "data": [...], "error": ""}.
         payloads = iter([
-            {"results": [{"period": "2020", "tradeValue": 123.0}]},
-            {"results": []},
+            {"count": 1, "data": [{"period": "2020", "primaryValue": 123.0}], "error": ""},
+            {"count": 0, "data": [], "error": ""},
         ])
         monkeypatch.setattr(
             "data_pipeline.connectors.un_comtrade.requests.get",
@@ -467,6 +538,8 @@ class TestManualConnectorsOffline:
         config = _config(tmp_path)
         ok = fetch_comtrade(config)
         assert ok.status == "success" and ok.records_fetched == 1
+        df = read_raw("comtrade_ALL", tmp_path / "raw")
+        assert df is not None and df["primaryValue"].iloc[0] == 123.0
         empty = fetch_comtrade(config)
         assert empty.status == "skipped"
 

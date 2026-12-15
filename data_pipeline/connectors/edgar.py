@@ -33,6 +33,30 @@ URLS = {
 }
 
 
+def _read_edgar_excel(content: bytes) -> pd.DataFrame:
+    """Read the data sheet from an EDGAR workbook.
+
+    Real EDGAR workbooks open with a citations sheet and keep their data
+    headers ~10 rows down (e.g. ``TOTALS BY COUNTRY`` at row index 9).
+    Detect the header row by looking for country/name cells, preferring
+    sheets whose name mentions TOTALS; never read the first sheet blindly.
+    """
+    workbook = pd.ExcelFile(io.BytesIO(content))
+    sheets = sorted(
+        workbook.sheet_names,
+        key=lambda s: (0 if "totals" in s.lower() else 1, s),
+    )
+    for sheet in sheets:
+        probe = pd.read_excel(workbook, sheet_name=sheet, header=None, nrows=20)
+        for idx, row in probe.iterrows():
+            cells = [str(v).strip().lower() for v in row.tolist() if pd.notna(v)]
+            if "country_code_a3" in cells or "name" in cells:
+                return pd.read_excel(workbook, sheet_name=sheet, header=idx)
+    raise ValueError(
+        f"No EDGAR data sheet/header found in sheets {workbook.sheet_names}"
+    )
+
+
 def fetch_edgar(
     config: PipelineConfig,
     gas: str = "co2",
@@ -76,18 +100,27 @@ def fetch_edgar(
             
             if excel_files:
                 with zf.open(excel_files[0]) as excel_file:
-                    df = pd.read_excel(io.BytesIO(excel_file.read()))
+                    df = _read_edgar_excel(excel_file.read())
             elif csv_files:
                 with zf.open(csv_files[0]) as csv_file:
                     df = pd.read_csv(csv_file)
             else:
+                record_fetch(
+                    config.metadata_db, source_id, "error",
+                    error_message="No Excel or CSV files in EDGAR ZIP.",
+                    duration=time.time() - t0,
+                )
                 return FetchResult(
                     source_id=source_id, status="error",
                     error_message="No Excel or CSV files in EDGAR ZIP.",
                 )
 
-    except (zipfile.BadZipFile, Exception) as e:
-        duration = time.time() - t0
+    except Exception as e:
+        record_fetch(
+            config.metadata_db, source_id, "error",
+            error_message=f"Could not parse EDGAR ZIP: {e}",
+            duration=time.time() - t0,
+        )
         return FetchResult(
             source_id=source_id, status="error",
             error_message=f"Could not parse EDGAR ZIP: {e}",

@@ -66,7 +66,9 @@ def fetch_comtrade(
             error_message=str(e), cache_hit=False,
         )
 
-    records_list = data.get("results", [])
+    # Real envelope: {"count": ..., "data": [...], "error": ""};
+    # fall back to the legacy "results" key for older fixtures.
+    records_list = data.get("data") or data.get("results", [])
     if not records_list:
         return FetchResult(
             source_id=source_id, status="skipped",

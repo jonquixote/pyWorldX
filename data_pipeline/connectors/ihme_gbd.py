@@ -52,6 +52,16 @@ def fetch_ihme_gbd(
         r = requests.get(url, timeout=60)
         r.raise_for_status()
         data = r.json()
+        # Entity IDs in the data payload are ints; names live in metadata.
+        meta_r = requests.get(
+            f"https://api.ourworldindata.org/v1/indicators/{indicator_id}.metadata.json",
+            timeout=60,
+        )
+        meta_r.raise_for_status()
+        entity_names = {
+            v["id"]: v.get("name", str(v["id"]))
+            for v in meta_r.json().get("dimensions", {}).get("entities", {}).get("values", [])
+        }
     except (requests.RequestException, ValueError) as e:
         duration = time.time() - t0
         record_fetch(
@@ -74,17 +84,16 @@ def fetch_ihme_gbd(
             error_message="No data in OWID response.",
         )
 
-    # Build DataFrame
-    records = []
-    for i, val in enumerate(values):
-        year_idx = i % len(years)
-        entity_idx = i // len(years)
-        if entity_idx < len(entities):
-            records.append({
-                "entity": entities[entity_idx],
-                "year": years[year_idx],
-                "value": val,
-            })
+    # Real OWID payloads are parallel arrays (values/years/entities equal
+    # length, entities are int IDs, years repeat per entity).
+    records = [
+        {
+            "entity": entity_names.get(ent, ent) if isinstance(ent, int) else ent,
+            "year": year,
+            "value": val,
+        }
+        for val, year, ent in zip(values, years, entities)
+    ]
 
     df = pd.DataFrame(records)
     df["source_id"] = source_id
