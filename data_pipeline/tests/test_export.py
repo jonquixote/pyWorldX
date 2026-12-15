@@ -9,7 +9,6 @@ import pandas as pd
 
 from data_pipeline.storage.parquet_store import write_aligned
 
-
 # ── Calibration CSV Tests ─────────────────────────────────────────
 
 class TestCalibrationCSV:
@@ -95,10 +94,10 @@ class TestConnectorResult:
     
     def test_generate_connector_result(self):
         """Should generate ConnectorResult dicts."""
-        from data_pipeline.export.connector_result import generate_connector_result
-        
         # Check actual function signature
         import inspect
+
+        from data_pipeline.export.connector_result import generate_connector_result
         sig = inspect.signature(generate_connector_result)
         params = list(sig.parameters.keys())
         
@@ -230,3 +229,65 @@ class TestManifestValidation:
             results = validate_manifest_directory(tmpdir)
             
             assert "manifest.json" in results
+
+
+class TestParquetStoreEdges:
+    """Coverage for parquet_store branches: aligned merge, query, listing."""
+
+    def test_list_entities_missing_dir_is_empty(self, tmp_path: Path) -> None:
+        from data_pipeline.storage.parquet_store import list_entities
+
+        assert list_entities(tmp_path / "missing") == []
+
+    def test_write_aligned_merges_without_dedup_columns(self, tmp_path: Path) -> None:
+        from data_pipeline.storage.parquet_store import read_aligned, write_aligned
+
+        write_aligned(pd.DataFrame({"entity": ["a"], "value": [1.0]}), "e.test", tmp_path)
+        write_aligned(pd.DataFrame({"entity": ["b"], "value": [2.0]}), "e.test", tmp_path)
+        df = read_aligned("e.test", tmp_path)
+        assert df is not None and len(df) == 2
+
+    def test_write_aligned_overwrites_corrupt_existing(self, tmp_path: Path) -> None:
+        from data_pipeline.storage.parquet_store import read_aligned, write_aligned
+
+        target = tmp_path / "e_test.parquet"
+        target.write_bytes(b"not parquet")
+        write_aligned(pd.DataFrame({"entity": ["a"], "value": [1.0]}), "e.test", tmp_path)
+        df = read_aligned("e.test", tmp_path)
+        assert df is not None and len(df) == 1
+
+    def test_query_across_sources_skips_dotfile_temps(self, tmp_path: Path) -> None:
+        from data_pipeline.storage.parquet_store import (
+            query_across_sources,
+            write_aligned,
+            write_raw,
+        )
+
+        raw_dir = tmp_path / "raw"
+        aligned_dir = tmp_path / "aligned"
+        write_raw(pd.DataFrame({"a": [1, 2]}), "mysource", raw_dir)
+        write_raw(pd.DataFrame({"a": [9]}), ".mysource.tmp1", raw_dir)
+        write_aligned(pd.DataFrame({"entity": ["x"]}), "e.test", aligned_dir)
+        # write_aligned sanitizes entity dots, so plant the dotfile directly.
+        (aligned_dir / ".tmp1.parquet").write_bytes(
+            (aligned_dir / "e_test.parquet").read_bytes()
+        )
+        from data_pipeline.storage.parquet_store import list_entities
+
+        assert list_entities(aligned_dir) == ["e.test"]
+        result = query_across_sources(
+            "SELECT count(*) AS n FROM raw_mysource", raw_dir, aligned_dir
+        )
+        assert int(result["n"].iloc[0]) == 2
+        aligned = query_across_sources(
+            "SELECT count(*) AS n FROM aligned_e_test", raw_dir, aligned_dir
+        )
+        assert int(aligned["n"].iloc[0]) == 1
+
+    def test_query_across_sources_missing_dirs(self, tmp_path: Path) -> None:
+        from data_pipeline.storage.parquet_store import query_across_sources
+
+        result = query_across_sources(
+            "SELECT 1 AS n", tmp_path / "no-raw", tmp_path / "no-aligned"
+        )
+        assert int(result["n"].iloc[0]) == 1

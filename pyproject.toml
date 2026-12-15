@@ -51,7 +51,7 @@ warn_unused_ignores = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests", "data_pipeline/tests"]
-addopts = "-v --tb=short"
+addopts = "-v --tb=short -m \"not network\""
 markers = ["network: marks tests that require network access (deselect with '-m \"not network\"')"]
 
 [tool.ruff]
