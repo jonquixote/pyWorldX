@@ -21,7 +21,8 @@ needs an owner decision on tooling, item 2 is pure code/config.**
   - `faostat.py:182,186` object-typed range/iteration errors;
   - plus `manifest.py:51` indexed assignment, `nasa_giss.py:70`
     int/float assignment, `eia.py:85,106`, `outlier_detection.py`
-    redefinitions ×2, and one test-file annotation error from PR #5.
+    redefinitions ×2, and one test-file annotation error (commit
+  `2ebbcdb`).
 
 ## Item 1 — reproducible pinned stack on this server (decision gate)
 
@@ -29,13 +30,23 @@ Options, in order of preference:
 
 1. **User-local Python 3.12 via a standalone installer** (`uv python
    install 3.12` — Astral uv fetched into the agent user space, no
-   sudo, no system change), then Poetry (installed into that venv)
-   with `POETRY_VIRTUALENVS_PATH` pointed at a scratch dir:
-   `poetry install --extras pipeline` should resolve from the lock
-   (numpy 1.26.4 ships cp312 wheels). Verification: pinned
+   sudo, no system change; pin the uv version and record its checksum
+   guidance in the doc), then Poetry (installed into that venv)
+   with `POETRY_VIRTUALENVS_PATH` pointed at `~/.venvs` (not `/tmp` —
+   a small tmpfs here): first `poetry check --lock` (cheap insurance
+   that pyproject/lock are in sync — `pyproject.toml` and
+   `poetry.lock` were last touched in different commits, sync is
+   unverified), then `poetry install --extras pipeline` from the lock
+   (verified: all 60 locked packages ship cp312/py3/abi3 wheels,
+   incl. `numpy-1.26.4-cp312` manylinux x86_64; server is x86_64/glibc
+   2.43; `python = "^3.11"` admits 3.12). Verification: pinned
    `pytest`/`ruff 0.3.7`/`mypy 1.20` runs mirroring CI exactly.
-   Risks: network fetch of interpreter + wheels; disk space; treat
-   the whole env as disposable tooling (nothing committed).
+   uv gives the 3.12 CI leg only — install 3.11 too, or explicitly
+   accept the residual 3.11 gap in the doc. Risks: network fetch of
+   interpreter + wheels (egress historically proven, not tested for
+   the uv endpoint); disk space; treat the whole env as disposable
+   tooling (nothing committed). The uv installer's reachability from
+   this server is unverifiable until attempted.
 2. **pyenv/source build of 3.11/3.12** — slower, needs build deps;
    only if uv is rejected.
 3. **Do nothing locally** — accept CI as the only pinned verification
@@ -44,27 +55,42 @@ Options, in order of preference:
    (e.g. ruff E721) only after push.
 
 Deliverable if option 1: a short `docs/dev-environment.md` recording
-the exact commands, plus `.gitignore` entries for the scratch venv
-paths if they're inside the repo (prefer outside: `/tmp` or
-`~/.venvs`).
+the exact commands (pinned uv version, `poetry check --lock` first,
+venvs under `~/.venvs`), plus `.gitignore` entries for the scratch venv
+paths only if they end up inside the repo (prefer outside).
 
 ## Item 2 — mypy for data_pipeline (pure code/config)
 
 1. **Red first:** fix the 12 measured errors. The `cli.py:620` one is a
-   real bug — inspect the dispatch branch, fix the import/call to the
-   actual `fetch_un_population` API, add a test that exercises that CLI
-   path offline. `faostat` object errors: annotate the JSON structures
+   real bug — the `_fetch_source` dispatch for `un_population`
+   (`cli.py:619-625`) imports a nonexistent `fetch_all` (latent
+   `ImportError` when executed; the real API is
+   `fetch_un_population(config) -> FetchResult`, single result, not the
+   list the branch expects via `results[0]`). Fix the dispatch, add a
+   test exercising that CLI path offline (existing offline tests mock
+   the connector directly, never the dispatch). Also note the adjacent
+   duplicated dead `gcb`/`ssurgo` branches at `cli.py:607-618` found in
+   review — clean up or explicitly leave with a comment.
+   `faostat` object errors: annotate the JSON structures
    (`dict[str, Any]` casts) where reality demands it.
-2. Re-measure with the scratch config (follow_imports=skip is weaker
-   than CI's eventual setting — also run a full follow-imports pass
-   and triage; fix or explicitly annotate the long tail, no silent
-   `type: ignore` sprawl without comments).
+2. **Re-measure with a pyproject-equivalent strict config** (the
+   project's own strict flags, not just the scratch config): reviewer
+   replica measured **28 errors / 13 files** on non-test code (strict
+   preset includes `no-untyped-def` etc.), vs 16/10 with
+   follow-imports=normal. Budget for ~28, not 12. Full tree incl.
+   tests is ~478 (mostly `no-untyped-def`) — the `tests.*` exclusion
+   stays, so 28 is the relevant number under pinned mypy 1.20 counts
+   may differ; CI is arbiter. No silent `type: ignore` sprawl without
+   comments.
 3. **Tighten config:** remove `data_pipeline.*` from the mypy
    `ignore_errors` override in `pyproject.toml` (keep the `tests.*`
    exclusion initially), add `mypy data_pipeline/` (or extend the
    existing CI mypy step) to `.github/workflows/ci.yml` pipeline job.
-   Verify under *both* local mypy 2.4.1 and pinned 1.20.0 (CI) —
-   version differences in diagnostics are expected; CI is arbiter.
+   Verify under *both* local mypy 2.4.1 and pinned 1.20.0 (CI).
+   Intermediate option if the strict tail fights back: replace the
+   blanket `ignore_errors` with a narrower `data_pipeline.*` override
+   disabling only `no-untyped-def` (and kin) while keeping the rest of
+   strict on, ratcheting later — state which landed in the PR.
 4. **Verify:** full default suite, pinned-stack runs if item 1 landed,
    coverage unchanged (type-only + cli fix; cli fix gets a regression
    test that would have caught the ImportError).
@@ -82,10 +108,9 @@ paths if they're inside the repo (prefer outside: `/tmp` or
 
 - Item 1 installs tooling from the network into user space — owner
   must approve that supply-chain step; nothing is committed.
-- Removing the mypy override may surface follow-imports errors beyond
-  the measured 12 (the scratch measure used `follow_imports=skip`);
-  budget a triage pass before committing to the config change — if the
-  tail is huge, land the 12 fixes + CI step on the touched files only
-  (`mypy <files>`) and keep the blanket override for the rest.
+- Removing the mypy override activates the project's strict preset:
+  measured tail is ~28 errors/13 files (strict replica), not the 12
+  from the scratch config — budget accordingly, or land the
+  intermediate narrower override (step 3) and ratchet.
 - `cli.py:620` fix must preserve CLI behaviour for the working
   dispatch paths (existing CLI tests are the guardrail).

@@ -1,74 +1,112 @@
-# Plan: Nebel 2023 extraction + normalization
+# Plan: Nebel — correct the source, then extract + normalize
 
-**Status: PLAN ONLY — awaiting approval. Depends on a source-data spike
-(step 1) before implementation scope is fixed.**
+**Status: PLAN ONLY — awaiting approval. REWORKED after independent
+plan review (2026-12-15): the source identification step comes first;
+no extraction or reconstruction scope is committed before it.**
 
-## Problem (verified)
+## Problem (verified — the premise was wrong)
 
-- `normalize_nebel_2023` returns `df.copy()` ("metadata-only").
-- `transform_nebel_2023_parse` (chain) is a pass-through placeholder.
-- Connector (`connectors/nebel_2023.py`) downloads only the PLOS ONE
-  supplementary **docx** (s001, ~3.7 MB) and stores a 1-row metadata
-  frame; its own docstring warns the docx "may not contain the raw
-  calibration data series".
-- `transforms/nebcal_transform.py::reconstruct_food_production`
-  raises `NotImplementedError` ("requires FAO FBS data") — a second,
-  independent placeholder on the Nebel calibration path.
+- The connector (`connectors/nebel_2023.py:3-4,36-39`) points at PLOS ONE
+  DOI `10.1371/journal.pone.0275865`. Reviewer downloaded that exact
+  s001.docx (200, 3,740,134 bytes) and inventoried it with stdlib
+  zip/XML: 11 tables about oncology (TKIs/VEGFIs, myocarditis criteria,
+  cancer case series) for *"Prevalence and characteristics of immune
+  checkpoint inhibitor-related myocardial damage"* — **a different
+  paper entirely**. The connector docstring's hedge ("may not contain
+  the raw calibration data") understates it: it cannot be the Nebel
+  calibration supplement at all.
+- The repo's actual Nebel reference is the JIE paper "Recalibration of
+  limits to growth", DOI `10.1111/jiec.13442`
+  (`pyworldx/presets.py:11,101`, `sectors/pollution.py:51`,
+  `run_world3.py:490`). Whether *that* article has a usable supplement,
+  and in what format, is currently **unverifiable** (Wiley page empty
+  to curl; no supplement filename surfaced in search). The
+  "2023 vs 2024" naming (working paper vs journal version) is also
+  unresolved in-repo.
+- `normalize_nebel_2023` is pass-through; `nebel_2023_parse` chain
+  transform is a placeholder; `nebcal_transform.py` has **two**
+  `NotImplementedError` placeholders (`reconstruct_food_production`,
+  `reconstruct_service_output`), with tests currently asserting both raise.
 
-## Goal
+## Step 0 — bibliography/source identification (decision gate)
 
-Replace pass-throughs with a real (if partial) extraction pipeline:
-supplementary docx → extracted tables → normalized long form
-(`country_code`, `year`, `value`, `source_variable`) for calibration
-series the paper actually publishes; remaining series explicitly
-reconstructed from cited sources or left as documented gaps — never
-silent pass-through.
+1. Confirm which Nebel paper the calibration targets: verify
+   `nebcal_transform.py`'s "Section 13.1 NRMSD bounds" citation against
+   the JIE paper; resolve 2023-vs-2024 naming.
+2. Locate the correct paper's supplement / data-availability statement
+   (publisher page, DOI landing, author repos). Record exactly what
+   exists: format, tables, series coverage — or that no machine-readable
+   supplement exists.
+3. **Rename/migration decision:** fixing the connector source changes
+   what `nebel_2023_supplement` raw means: source_id retention vs new
+   id, CLI dispatch (`cli.py:660-662`), alignment key
+   (`alignment/map.py:1071`), and any existing raw-store artifacts.
+   Spike output must include this decision before any code changes.
+   If no usable supplement exists, stop here and re-scope to
+   reconstruction-only (step 3b) with owner approval.
 
-## Steps
+## Step 1 — extraction in the connector (not the transform)
 
-1. **Spike (decision gate, ~1 day):** download s001.docx once, unzip,
-   inventory its tables (stdlib `zipfile` + XML — a docx is a zip of
-   `word/document.xml`; no new dependency needed for extraction).
-   Determine which calibration series (GDP-deflated industrial output,
-   food, services, pollution proxies) exist as tables vs figures/text.
-   Also check the article HTML/tables on PLOS for machine-readable
-   versions. Output of the spike: a series-by-series source map.
-2. **Red tests** with a synthetic minimal docx (built in-test via
-   `zipfile` with hand-written `word/document.xml` containing a table):
-   table extraction → long form; missing/empty tables → explicit
-   empty/error contract (not pass-through of metadata rows).
-3. **Implement extractor** in the connector or a new
-   `transforms/nebel_extract.py`: parse document.xml tables
-   (`w:tbl`/`w:tr`/`w:tc`), map headers to series, emit raw long-form
-   parquet (`nebel_2023_supplement` source_id retained for provenance,
-   plus per-series raw frames or one union frame with `source_variable`).
-4. **Implement `normalize_nebel_2023`** (coerce year/value, standard
-   columns) and **`nebel_2023_parse`** transform delegating to it.
-5. **Food production reconstruction** (`nebcal_transform.py`): implement
-   from FAOSTAT FBS raw (`faostat_fbs` already accepted as a parameter)
-   — groupby country/year sum of food supply quantities per the FAO
-   methodology cited in the paper; `NotImplementedError` removed.
-   If FBS shape in raw store doesn't support it, say so with a typed
-   error naming the missing inputs instead of the placeholder.
-6. **Verify:** offline tests (synthetic docx + synthetic FBS frame),
-   full default suite; one manual live run downloading the real docx
-   (network-marked or manual, not in default suite) recording which
-   series were actually extracted, appended to this plan.
+Architecture correction from review: the connector discards docx bytes
+after writing its metadata row, and the chain gate
+(`chain.py:286-296`) requires `year`+`value` *before* transforms run,
+so extraction cannot live in `nebel_2023_parse`. Therefore:
 
-## Files touched (expected)
+- Extraction happens in the connector (bytes in hand; `fetch_with_cache`
+  gives free re-extraction from cache): parse docx tables (stdlib
+  `zipfile` + XML; handle `gridSpan` merged cells by rejection or
+  explicit span-fill rule, `vMerge` by carrying the last value),
+  emit extracted long-form raw parquet per series.
+- `normalize_nebel_2023` / `nebel_2023_parse` then only standardize
+  (coerce year/value, standard columns) — consistent dual entry points.
+- Empty-contract decision (consistent across USGS/Nebel plans):
+  no tables found → connector returns a logged `error` naming the
+  miss; normalizer on metadata-only input returns empty-with-schema.
+- `alignment/map.py` is in scope either way (new source_ids get no
+  mapping via `get_mappings` prefix match).
 
-- `data_pipeline/connectors/nebel_2023.py` (extraction or new module)
+## Step 2 — red tests (only after step 0 fixes the schema)
+
+Synthetic minimal docx built in-test via `zipfile` (verified
+constructible with stdlib) mirroring the *real* document's table
+layout found in step 0 — red tests written before step 0 would encode
+an invented schema, which is exactly the original plan's flaw.
+
+## Step 3 — nebcal reconstructions (shape-gated)
+
+- **FAOSTAT shape spike first** (moved from step 5): inspect a real
+  `faostat_food_balance(_historical)` raw frame. Verified connector
+  limits: area `5000` (World) only, elements 664 (kcal/capita/day) and
+  511 (population), 2010–2023 (+ historical 1961–2013 file). There is
+  no per-country food-supply-quantity data to groupby-sum, and summing
+  the per-capita Grand Total element across items would be wrong.
+  Re-scope accordingly (likely: World element-664 series renamed to
+  `food_production`, with the Nebel food definition verified against
+  the correct paper in step 0).
+- **Service output:** explicit decision — implement the residual method
+  (depends on the existing `reconstruct_industrial_output`,
+  `nebcal_transform.py:21-66`) or record it out of scope with rationale
+  and update the asserting tests deliberately.
+- **Wiring decision:** `reconstruct_*` functions currently have no
+  production callers (tests only). State whether this work is
+  library-only or adds calibration wiring; don't imply end-to-end
+  calibration flow if it's library-only.
+
+## Files touched (expected, post-gate)
+
+- `data_pipeline/connectors/nebel_2023.py` (source fix + extraction)
+- `data_pipeline/transforms/nebel_extract.py` (new, or in connector)
 - `data_pipeline/transforms/nebcal_transform.py`
-- `data_pipeline/transforms/normalize.py` — `normalize_nebel_2023`
-- `data_pipeline/transforms/chain.py` — `nebel_2023_parse`
-- Tests: new `test_nebel_extract.py` (synthetic docx), normalizer tests
+- `data_pipeline/transforms/normalize.py`, `transforms/chain.py`
+- `data_pipeline/alignment/map.py`, `data_pipeline/cli.py` (if id changes)
+- Tests: synthetic-docx extraction tests, normalizer/chain tests,
+  updated `test_nebcal.py` placeholder assertions
 
 ## Risks / open questions
 
-- The docx may genuinely not contain the series (connector docstring
-  suspects this) — then the honest deliverable is the extractor for
-  what exists + a documented reconstruction path, not fabricated data.
-- Docx table formats from PLOS are publisher-generated; header naming
-  will be irregular — extractor must fail loudly per table, not guess.
-- FAOSTAT FBS raw shape depends on the FAOSTAT connector's output;
-  verify during step 5 (its offline tests now exist).
+- Correct supplement may not exist → deliverable becomes reconstruction
+  + honest documentation of the gap; do not fabricate series.
+- Publisher docx table irregularities (merged/single-cell rows) —
+  extractor fails loudly per table.
+- Source rename is a breaking change for any existing raw store /
+  downstream references; migration decision in step 0 covers it.

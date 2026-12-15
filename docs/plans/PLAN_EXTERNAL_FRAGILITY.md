@@ -1,86 +1,147 @@
-# Plan: external fragility — retry/backoff for fetches + WEO re-pin runbook
+# Plan: external fragility — retry/backoff in the shared cache fetch, secret scrubbing, WEO re-pin runbook
 
-**Status: PLAN ONLY — awaiting approval. Two independent items; the
-retry helper is code, the re-pin runbook is documentation.**
+**Status: PLAN ONLY — awaiting approval. Revised after independent plan
+review (2026-12-15). Sequence note: the retry change should land
+before USGS phase 2 / Nebel extraction / Berkeley auto-download create
+new fetch consumers, so they inherit it for free.**
 
 ## Problem (verified)
 
-- No connector retries: `fetch_with_cache`
-  (`data_pipeline/storage/cache.py`) makes one `requests.get` (line 55)
-  and propagates `RequestException`; direct-request connectors
-  (IMF, FRED, OWID family, …) likewise fail on the first transient
-  403/429/5xx/timeout. Observed in practice: the IMF portal returns 403
-  under repeated fetches, flaking bulk live runs while single fetches
-  succeed.
-- WEO URL rot recurs every Apr/Oct release (portal GUID changes): the
-  current Oct-2026 URL is a config default today and will 404 at the
-  next re-pin (~April 2027). Detection exists (configurable URL +
-  weekly tripwire + clear 404 error), but there is no written re-pin
-  procedure.
+- `fetch_with_cache` (`data_pipeline/storage/cache.py:55`) makes one
+  `requests.get`; 14 connector modules use it (World Bank, NOAA, GCP,
+  EDGAR, USGS (lazy), Nebel, PRIMAP, Carbon Atlas, UNDP, Climate
+  TRACE, GCB, NASA GISS, OECD, CEDS ×2 callsites). Direct-fetch
+  connectors (IMF streaming, FRED, OWID family, …) likewise fail on
+  the first transient error. Observed: IMF portal 403s under repeated
+  fetches while single fetches succeed.
+- FRED/EIA put keys in query params and log `str(e)` (URL included)
+  into `FetchResult`/`fetch_log` — secrets can leak into logs
+  (IMF's `_scrub_userinfo` covers userinfo only, not query strings).
+- WEO URL re-pins every Apr/Oct release (next ~April 2027). Detection
+  exists (configurable URL, clear 404, weekly tripwire); no written
+  re-pin procedure.
 
-## Item 1 — shared retry/backoff helper
+## Item 1 — retry inside `fetch_with_cache` (extend in place, decided)
 
-1. **Design first (no code):** add `fetch_with_retries` (or extend
-   `fetch_with_cache`) in `storage/cache.py`:
-   - retry on `ConnectionError`/`Timeout` and HTTP 429/5xx (raise_for_status
-     surfaced as exceptions — classify by `e.response.status_code` when present);
-   - exponential backoff with jitter (base ~1s, cap ~30s, max ~4 attempts),
-     honour `Retry-After` when present (cap it);
-   - never retry 4xx other than 429, never retry programming errors;
-   - parametrisable in tests (sleep function injected / monkeypatched so
-     unit tests don't actually sleep);
-   - logging/result contract unchanged: final failure still raises into
-     each connector's existing `except RequestException` path, which
-     records the fetch error (ensure-init makes that safe).
-2. **Red tests:** fake `requests.get` failing twice then succeeding →
-   success + call count; 404 → no retry (call count 1); `Retry-After`
-   respected via fake sleep recorder; exhaustion raises after N calls.
-3. **Adopt incrementally:** `fetch_with_cache` users first (World Bank,
-   NOAA, GCP, EDGAR, USGS, Nebel — one helper change covers all), then
-   the IMF direct fetch (streaming path: retry only the initial
-   connect/status phase, not mid-stream — mid-stream failures keep
-   today's error result), then other direct-request connectors only if
-   trivial (`requests.get` call-site swap). Each adoption is its own
-   commit with existing offline tests still green (fakes may need a
-   `status_code` attribute where the helper inspects it).
-4. **Verify:** offline retry tests, full default suite, one
-   `-m network` run (noting IMF 403 flakiness may still appear under
-   bulk fetching — retry reduces but cannot eliminate portal-side
-   rate limiting; do not chase 100% live pass rate as a criterion).
+**Decision pinned by this plan: extend `fetch_with_cache` in place**
+(back-compatible optional kwargs), not a new helper. Rationale: one
+file changes, all 14 existing callers and their offline fakes
+(patch-target convention `connectors.<mod>.fetch_with_cache`) keep
+working unchanged; a new name would mean 15 callsite edits + fake churn.
 
-## Item 2 — WEO re-pin runbook (documentation only)
+Design:
 
-Add `docs/runbooks/weo-repin.md` (or a section in the data-pipeline
-README if one exists — check during implementation):
+- Signature additions with defaults preserving today's behaviour
+  shape: `max_attempts: int = 3` (total tries: initial + 2 retries —
+  matching `PipelineConfig.retry_attempts = 3`'s default value, though
+  the config field is not wired through callers in this pass; helper
+  default is the operative value, stated here to avoid two sources
+  of truth drifting), `base_delay: float = 1.0`,
+  `sleep: Callable[[float], None] = time.sleep`,
+  `rng: random.Random | None = None` (jitter source; tests inject a
+  seeded RNG + recording sleep for determinism).
+- **Retry policy (explicit decision):** retry only on
+  `ConnectionError`/`Timeout` and HTTP 429/5xx. **403 is NOT retried**
+  (shared helper or IMF): portal 403s persist for minutes and
+  retrying worsens rate limiting; the mitigations are the disk cache
+  (IMF fetch is not cached — see Item 2 note), rerun, and the weekly
+  tripwire cadence. Red tests must pin 403 → exactly 1 call. (A
+  blanket 403 retry would also break FAOSTAT's expired-token→skipped
+  semantics if ever adopted there; FAOSTAT does not use
+  `fetch_with_cache` today — keep it that way.)
+- `Retry-After`: delta-seconds form honoured (capped at 60s);
+  HTTP-date form ignored → falls back to backoff (stated, not guessed).
+- Status classification via `getattr(e.response, "status_code", None)`
+  (fakes with `response=None` must classify as non-retryable-or-retryable
+  by exception type only — pin in tests).
+- **Content materialization inside the retry loop:** read
+  `response.content` within the attempt (cache.py:59 today) so
+  mid-body `ChunkedEncodingError` (a `ConnectionError` subclass) is
+  also retried; cache files are written only after a fully successful
+  attempt (existing invariant preserved — failed attempts write nothing).
+- Jitter: `delay = min(cap, base * 2**attempt) * rng.uniform(0.5, 1.5)`
+  (or equivalent documented formula); tests inject `random.Random(0)`
+  and a recording sleep, asserting call counts and delay bounds, never
+  wall-clock time.
 
-1. Detect: weekly tripwire failure mentioning `imf_weo` HTTP 404, or
-   release calendar (WEO publishes mid-April / mid-October).
-2. Find the new entire-dataset URL: IMF Data portal WEO dataset page →
-   "WEO Entire Dataset in Excel" link (note: the landing page 403s to
-   `requests`; use a browser/`curl -A` fetch to read the link).
-3. Update `imf_weo_url` default in `data_pipeline/config.py` **or**
-   set `IMF_WEO_URL` in the deployment environment (preferred for
-   servers); update the vintage expectation in the live test only if
-   sheet names changed.
-4. Verify: `pytest data_pipeline/tests/test_remaining_connectors.py -k IMFWEO -m network`
-   (live download + read-back asserts), then one full `-m network` run.
-5. Record the new vintage/URL/date in the runbook's changelog table.
+Adoption: automatic for all `fetch_with_cache` users (no callsite
+changes). Direct-fetch connectors beyond IMF: only where flakiness is
+observed (avoid churn); FRED's double-request is already removed.
+
+## Item 2 — IMF connect-phase retry (bounded, enumerated)
+
+IMF adoption is *not* automatic (streaming direct fetch). Enumerated
+loop, preserving existing safety properties:
+
+1. Per attempt: `requests.get(url, timeout=120, stream=True)` +
+   `raise_for_status()`; **close the response on every failed attempt**
+   (existing close logic), scrubbed `_error_result` on final failure.
+2. Retry only the Item-1 classes (429/5xx/timeout/connection) at the
+   connect/status phase. **Never retry:** the `ValueError`
+   URL-validation/scheme branches (before the loop), mid-stream
+   failures after a 200 (content already partially consumed — today's
+   error result stands), non-PK bodies, parse errors.
+3. 403 → single attempt + clear logged error (Item 1 policy).
+
+## Item 3 — shared secret scrubbing for logs
+
+Add `scrub_secrets(text)` next to the retry helper (in
+`storage/cache.py` or a small `data_pipeline/observability` helper —
+implementer's choice, one home only): strips userinfo
+(`scheme://user:pass@` → `scheme://`) **and** query credentials
+(`[?&](api_key|subscription-key|key)=[^&\s]*` → `\1=REDACTED`).
+Apply in FRED/EIA error paths (`str(e)` currently leaks `api_key=`
+into `FetchResult`/fetch_log) and reuse from IMF's `_scrub_userinfo`
+(refactor IMF to call the shared helper, behaviour unchanged for
+userinfo). Comtrade's header-only key (manual-connectors plan) is the
+pattern that avoids the problem upstream. Tests: fake exceptions with
+realistic `requests` messages embedding URLs with keys/userinfo →
+assert secrets absent from result + fetch_log.
+
+## Item 4 — WEO re-pin runbook (documentation only, lands independently)
+
+New `docs/runbooks/weo-repin.md`:
+
+1. **Detect:** weekly tripwire failure naming `imf_weo` (someone must
+   watch Actions notifications for the scheduled workflow — repo
+   watchers get failure mail; optionally a follow-up issue-creation
+   step, not in this plan), or the release calendar (mid-April /
+   mid-October).
+2. **Find the new URL:** IMF Data portal WEO dataset page →
+   "WEO Entire Dataset in Excel" link. (Reported experience: the
+   landing page 403s to plain `requests`; use a browser or
+   `curl -A` fetch to read the link — unverified from automated probes.)
+3. **Update:** `imf_weo_url` default in `data_pipeline/config.py`, or
+   set `IMF_WEO_URL` in the deployment environment (preferred on
+   servers). **Footgun warning:** empty/whitespace `IMF_WEO_URL`
+   *disables* the download by design (presence-based precedence) —
+   never set it empty in production env files.
+4. **Verify:** `pytest -m network -k IMFWEO` — the live test asserts
+   success, `source_version` derived from the filename vintage
+   (`WEO_<Mon><Year>`, not `WEO_unknown`), exact sheet set
+   `{Countries, Country Groups, Commodity Prices}` in read-back
+   parquet, and sha256 matching the DB record. Update expectations
+   only if sheet names/structure actually changed.
+5. **Record:** append vintage/URL/date to the runbook changelog table.
 
 ## Files touched (expected)
 
-- `data_pipeline/storage/cache.py` — retry helper + adoption
-- `data_pipeline/connectors/imf_weo.py` — connect-phase retry only
-- `data_pipeline/tests/test_cache.py` (or offline connector tests) — retry tests
+- `data_pipeline/storage/cache.py` — retry in `fetch_with_cache`,
+  `scrub_secrets` helper
+- `data_pipeline/connectors/imf_weo.py` — connect-phase retry loop
+- `data_pipeline/connectors/fred.py`, `eia.py` — scrubbed error logging
+- Tests: cache retry tests (new `test_cache.py`), offline connector
+  fakes gain `status_code` where the classifier needs it
 - `docs/runbooks/weo-repin.md` — new
 
 ## Risks / open questions
 
-- Retry storms against an already rate-limiting portal can worsen 403s:
-  jitter + `Retry-After` respect + modest caps are part of the design,
-  and the scheduled tripwire (weekly, single run) is gentler than
-  bulk local live runs.
-- `fetch_with_cache` caches successes only today; ensure failed
-  attempts never write partial cache files (existing code writes only
-  after `raise_for_status` — keep that invariant under retry).
-- Adding retry to every direct `requests.get` site is churn; adoption
-  beyond cache-users + IMF only where a connector shows flakiness.
+- Retry storms vs rate-limiting portals: jitter + `Retry-After` +
+  modest caps; 403 deliberately not retried (Item 1 decision).
+- Inherited cache-key caveat (not fixed here): cache filename is
+  `source_id` only, freshness ignores url/params (`cache.py:44-52`) —
+  safe today only by per-source convention (e.g. CEDS shares one key
+  for one URL). Recorded as a risk for any future multi-URL source.
+- `PipelineConfig.retry_attempts` remains unwired unless a caller
+  needs it; helper default (3 total tries) is the operative value —
+  revisit if a connector needs a different budget.
