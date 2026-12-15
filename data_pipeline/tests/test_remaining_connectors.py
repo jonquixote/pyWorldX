@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import os
 import sqlite3
 import tempfile
 from pathlib import Path
@@ -153,11 +154,15 @@ class _Fake404Response:
 
     def __init__(self, url: str) -> None:
         self.url = url
+        self.closed = False
 
     def raise_for_status(self) -> None:
         # Deliberately no "404" in the message: the connector must derive
         # the status code from the response, not echo the exception text.
         raise requests.HTTPError("Not Found", response=self)
+
+    def close(self) -> None:
+        self.closed = True
 
 
 def _imf_config(
@@ -246,10 +251,14 @@ class TestIMFWEOConnectorUnit:
     ) -> None:
         url = "https://example.test/WEOOct2026all.xlsx"
 
+        seen_fakes: list[_Fake404Response] = []
+
         def fake_get(
             u: str, timeout: int | None = None, stream: bool = False
         ) -> _Fake404Response:
-            return _Fake404Response(u)
+            fake = _Fake404Response(u)
+            seen_fakes.append(fake)
+            return fake
 
         monkeypatch.setattr("data_pipeline.connectors.imf_weo.requests.get", fake_get)
         config = _imf_config(tmp_path, url=url)  # fresh DB: no init_db call
@@ -262,6 +271,7 @@ class TestIMFWEOConnectorUnit:
         assert result.records_fetched == 0
         assert "HTTP 404" in (result.error_message or "")
         assert url in (result.error_message or "")
+        assert seen_fakes and seen_fakes[0].closed is True
         rows = _fetch_log_rows(config.metadata_db)
         assert len(rows) == 1 and rows[0][1] == "error"
 
@@ -615,7 +625,7 @@ class TestIMFWEOConnectorUnit:
     def test_explicit_local_file_missing_or_directory_is_an_error(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        def fail_get(url: str, timeout: int | None = None) -> None:
+        def fail_get(url: str, timeout: int | None = None, stream: bool = False) -> None:
             raise AssertionError("network must not be called for a bad local path")
 
         monkeypatch.setattr("data_pipeline.connectors.imf_weo.requests.get", fail_get)
@@ -632,6 +642,8 @@ class TestIMFWEOConnectorUnit:
     def test_local_file_str_path_and_unreadable_file(
         self, tmp_path: Path
     ) -> None:
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            pytest.skip("chmod-unreadable test is meaningless as root")
         local = tmp_path / "WEOOct2026all.xlsx"
         local.write_bytes(_make_weo_xlsx())
         config = _imf_config(tmp_path)
@@ -658,10 +670,8 @@ class TestIMFWEOConnectorUnit:
         config = _imf_config(tmp_path)
 
         from data_pipeline.connectors.imf_weo import fetch_imf_weo
-        from data_pipeline.storage.metadata_db import (
-            get_source_info,
-            record_fetch as real_record_fetch,
-        )
+        from data_pipeline.storage.metadata_db import get_source_info
+        from data_pipeline.storage.metadata_db import record_fetch as real_record_fetch
 
         first = fetch_imf_weo(config, local_file=local)
         assert first.status == "success"
@@ -703,10 +713,8 @@ class TestIMFWEOConnectorUnit:
         config = _imf_config(tmp_path)
 
         from data_pipeline.connectors.imf_weo import fetch_imf_weo
-        from data_pipeline.storage.metadata_db import (
-            get_source_info,
-            record_fetch as real_record_fetch,
-        )
+        from data_pipeline.storage.metadata_db import get_source_info
+        from data_pipeline.storage.metadata_db import record_fetch as real_record_fetch
         from data_pipeline.storage.parquet_store import list_sources
 
         calls = {"n": 0}
@@ -1202,6 +1210,7 @@ class TestIMFWEOConnector:
             df = read_raw("imf_weo", config.raw_dir)
             assert df is not None and len(df) == result.records_fetched
             per_sheet = df["sheet_name"].value_counts()
+            assert set(per_sheet.index) == set(DATA_SHEETS)
             for sheet in DATA_SHEETS:
                 assert per_sheet.get(sheet, 0) > 0
             info = get_source_info(config.metadata_db, "imf")

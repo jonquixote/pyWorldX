@@ -244,10 +244,14 @@ def fetch_imf_weo(
             t0,
         )
 
+    r = None
     try:
         r = requests.get(url, timeout=120, stream=True)
         r.raise_for_status()
     except requests.HTTPError as e:
+        if r is not None:
+            with suppress(Exception):
+                r.close()
         status = (
             getattr(e.response, "status_code", "unknown")
             if e.response is not None else "unknown"
@@ -259,6 +263,9 @@ def fetch_imf_weo(
             t0,
         )
     except (requests.RequestException, ValueError) as e:
+        if r is not None:
+            with suppress(Exception):
+                r.close()
         return _error_result(
             config, source_id,
             f"IMF WEO download failed for {public_url}: {_scrub_userinfo(str(e))}",
