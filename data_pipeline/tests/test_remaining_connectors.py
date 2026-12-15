@@ -469,6 +469,85 @@ class TestIMFWEOConnectorUnit:
         rows = _fetch_log_rows(config.metadata_db)
         assert len(rows) == 1 and rows[0][1] == "error"
 
+    def test_metadata_failure_publishes_no_parquet(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Corrupt metadata DB: storage must fail cleanly and atomically.
+        local = tmp_path / "WEOOct2026all.xlsx"
+        local.write_bytes(_make_weo_xlsx())
+        corrupt = tmp_path / "corrupt.db"
+        corrupt.write_bytes(b"not a database")
+        config = PipelineConfig(
+            raw_dir=tmp_path / "raw",
+            aligned_dir=tmp_path / "aligned",
+            cache_dir=tmp_path / "cache",
+            metadata_db=corrupt,
+            imf_weo_url="https://example.test/WEOOct2026all.xlsx",
+        )
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+        from data_pipeline.storage.parquet_store import list_sources, read_raw
+
+        result = fetch_imf_weo(config, local_file=local)
+        assert result.status == "error"
+        assert "Could not store" in (result.error_message or "")
+        assert read_raw("imf_weo", config.raw_dir) is None
+        assert list_sources(config.raw_dir) == []
+        assert not (config.raw_dir / "imf_weo.parquet").exists()
+
+    def test_prior_parquet_preserved_when_storage_fails(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        local = tmp_path / "WEOOct2026all.xlsx"
+        local.write_bytes(_make_weo_xlsx())
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        first = fetch_imf_weo(config, local_file=local)
+        assert first.status == "success"
+        final = config.raw_dir / "imf_weo.parquet"
+        before = final.read_bytes()
+
+        def failing_write(*args: object, **kwargs: object) -> None:
+            raise OSError("disk full")
+
+        monkeypatch.setattr(
+            "data_pipeline.connectors.imf_weo.write_raw", failing_write
+        )
+        second = fetch_imf_weo(config, local_file=local)
+        assert second.status == "error"
+        assert "Could not store" in (second.error_message or "")
+        assert final.read_bytes() == before
+        # The storage-failure path is logged as a fetch error too.
+        rows = _fetch_log_rows(config.metadata_db)
+        assert [r[1] for r in rows] == ["success", "error"]
+
+    def test_corrupt_db_on_download_error_still_returns_error_result(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # _error_result logging is best-effort: a corrupt DB must not
+        # mask the original HTTP error by raising.
+        corrupt = tmp_path / "corrupt.db"
+        corrupt.write_bytes(b"not a database")
+        monkeypatch.setattr(
+            "data_pipeline.connectors.imf_weo.requests.get",
+            lambda url, timeout=None: _Fake404Response(url),
+        )
+        config = PipelineConfig(
+            raw_dir=tmp_path / "raw",
+            aligned_dir=tmp_path / "aligned",
+            cache_dir=tmp_path / "cache",
+            metadata_db=corrupt,
+            imf_weo_url="https://example.test/WEOOct2026all.xlsx",
+        )
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        result = fetch_imf_weo(config)  # must not raise DatabaseError
+        assert result.status == "error"
+        assert "HTTP 404" in (result.error_message or "")
+
     def test_timeout_returns_clear_error_and_logs(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

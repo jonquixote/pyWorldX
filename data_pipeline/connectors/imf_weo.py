@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import os
 import re
 import time
 from datetime import datetime, timezone
@@ -29,7 +30,7 @@ import requests  # type: ignore[import-untyped]
 
 from data_pipeline.config import PipelineConfig
 from data_pipeline.schema import FetchResult
-from data_pipeline.storage.metadata_db import init_db, record_fetch, record_source_version
+from data_pipeline.storage.metadata_db import record_fetch, record_source_version
 from data_pipeline.storage.parquet_store import write_raw
 
 
@@ -290,9 +291,15 @@ def _process_weo_content(
     records = len(df)
     vintage = _derive_vintage(url, sheet_names)
 
+    # Atomic publish: write to a temp parquet in raw_dir, record metadata,
+    # and only then rename into place. Any failure removes the temp file
+    # and leaves a previously published parquet untouched (a fetch that
+    # reports "error" must never expose new/partial data downstream).
+    tmp_source_id = f".{source_id}.tmp{os.getpid()}"
+    tmp_path = config.raw_dir / f"{tmp_source_id}.parquet"
+    final_path = config.raw_dir / f"{source_id}.parquet"
     try:
-        write_raw(df, source_id, config.raw_dir)
-        init_db(config.metadata_db)
+        write_raw(df, tmp_source_id, config.raw_dir)
         record_source_version(
             config.metadata_db, "imf", vintage,
             checksum=checksum, records=records,
@@ -309,7 +316,9 @@ def _process_weo_content(
             records=records, checksum=checksum,
             cache_hit=cache_hit, duration=duration,
         )
+        os.replace(tmp_path, final_path)
     except Exception as e:
+        tmp_path.unlink(missing_ok=True)
         return _error_result(
             config, source_id,
             f"Could not store WEO data: {e}",
