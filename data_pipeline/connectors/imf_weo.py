@@ -34,7 +34,6 @@ from data_pipeline.schema import FetchResult
 from data_pipeline.storage.metadata_db import record_fetch, record_source_version
 from data_pipeline.storage.parquet_store import write_raw
 
-
 # Data sheets selected by name from the entire-dataset workbook. The first
 # sheet of that workbook is a cover/title sheet and must never be read as data.
 DATA_SHEETS = ("Countries", "Country Groups", "Commodity Prices")

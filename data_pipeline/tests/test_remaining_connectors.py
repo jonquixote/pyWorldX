@@ -7,7 +7,6 @@ import io
 import sqlite3
 import tempfile
 from pathlib import Path
-from typing import Optional
 
 import pandas as pd
 import pytest
@@ -17,12 +16,11 @@ from data_pipeline.config import PipelineConfig
 from data_pipeline.storage.metadata_db import init_db
 from data_pipeline.transforms.normalize import (
     NORMALIZER_REGISTRY,
-    normalize_source,
     normalize_imf_weo,
     normalize_nebel_2023,
+    normalize_source,
     normalize_usgs,
 )
-
 
 # ── Normalizer Tests ──────────────────────────────────────────────────
 
@@ -188,7 +186,9 @@ class TestIMFWEOConnectorUnit:
         content = _make_weo_xlsx()
         seen: dict[str, str] = {}
 
-        def fake_get(url: str, timeout: Optional[int] = None, stream: bool = False) -> _FakeResponse:
+        def fake_get(
+            url: str, timeout: int | None = None, stream: bool = False
+        ) -> _FakeResponse:
             seen["url"] = url
             return _FakeResponse(content)
 
@@ -241,7 +241,9 @@ class TestIMFWEOConnectorUnit:
     ) -> None:
         url = "https://example.test/WEOOct2026all.xlsx"
 
-        def fake_get(u: str, timeout: Optional[int] = None, stream: bool = False) -> _Fake404Response:
+        def fake_get(
+            u: str, timeout: int | None = None, stream: bool = False
+        ) -> _Fake404Response:
             return _Fake404Response(u)
 
         monkeypatch.setattr("data_pipeline.connectors.imf_weo.requests.get", fake_get)
@@ -264,7 +266,9 @@ class TestIMFWEOConnectorUnit:
         monkeypatch.setenv("IMF_WEO_URL", "https://example.test/env/WEOOct2026all.xlsx")
         seen: dict[str, str] = {}
 
-        def fake_get(url: str, timeout: Optional[int] = None, stream: bool = False) -> _FakeResponse:
+        def fake_get(
+            url: str, timeout: int | None = None, stream: bool = False
+        ) -> _FakeResponse:
             seen["url"] = url
             return _FakeResponse(_make_weo_xlsx())
 
@@ -313,7 +317,9 @@ class TestIMFWEOConnectorUnit:
         # Explicit "" must beat the env var (presence-based precedence).
         monkeypatch.setenv("IMF_WEO_URL", "https://env.example/WEOApr2027all.xlsx")
 
-        def fail_get(url: str, timeout: Optional[int] = None, stream: bool = False) -> None:  # pragma: no cover
+        def fail_get(  # pragma: no cover
+            url: str, timeout: int | None = None, stream: bool = False
+        ) -> None:
             raise AssertionError("network must not be called when no URL is configured")
 
         monkeypatch.setattr("data_pipeline.connectors.imf_weo.requests.get", fail_get)
@@ -499,7 +505,7 @@ class TestIMFWEOConnectorUnit:
     def test_explicit_local_file_missing_or_directory_is_an_error(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        def fail_get(url: str, timeout: Optional[int] = None) -> None:
+        def fail_get(url: str, timeout: int | None = None) -> None:
             raise AssertionError("network must not be called for a bad local path")
 
         monkeypatch.setattr("data_pipeline.connectors.imf_weo.requests.get", fail_get)
@@ -635,7 +641,7 @@ class TestIMFWEOConnectorUnit:
     def test_non_http_scheme_is_rejected_without_network(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        def fail_get(url: str, timeout: Optional[int] = None, stream: bool = False) -> None:
+        def fail_get(url: str, timeout: int | None = None, stream: bool = False) -> None:
             raise AssertionError("network must not be called for a bad scheme")
 
         monkeypatch.setattr("data_pipeline.connectors.imf_weo.requests.get", fail_get)
@@ -670,7 +676,7 @@ class TestIMFWEOConnectorUnit:
     def test_timeout_returns_clear_error_and_logs(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        def fake_get(url: str, timeout: Optional[int] = None, stream: bool = False) -> None:
+        def fake_get(url: str, timeout: int | None = None, stream: bool = False) -> None:
             raise requests.Timeout("timed out")
 
         monkeypatch.setattr("data_pipeline.connectors.imf_weo.requests.get", fake_get)
@@ -689,7 +695,7 @@ class TestIMFWEOConnectorUnit:
     def test_http_error_without_response_reports_unknown_status(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        def fake_get(url: str, timeout: Optional[int] = None, stream: bool = False) -> None:
+        def fake_get(url: str, timeout: int | None = None, stream: bool = False) -> None:
             raise requests.HTTPError("boom")
 
         monkeypatch.setattr("data_pipeline.connectors.imf_weo.requests.get", fake_get)

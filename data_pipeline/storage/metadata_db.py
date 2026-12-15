@@ -6,7 +6,6 @@ import sqlite3
 from pathlib import Path
 from typing import Any, Optional
 
-
 _SCHEMA = """
         CREATE TABLE IF NOT EXISTS source_versions (
             source_id TEXT PRIMARY KEY,
