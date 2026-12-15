@@ -300,3 +300,32 @@ the `imf_weo_url` config default).
 
 *Stop point: this plan is ready for review. No implementation will start until approved.*
 *(Superseded: approved by owner — see "Approved decisions" at the top.)*
+
+---
+
+## 8. Implementation record (branch `agent/fix-failing-tests`, not pushed/merged)
+
+One commit per fix-order step; full suite run after each step (`.venv/bin/python -m pytest -q -rf`):
+
+| Commit | Step | Full-suite result at that commit |
+|---|---|---|
+| `d25d53b` | docs: plan to `docs/plans/` with approved decisions (Q8) | 1 failed (pre-existing IMF live), 1209 passed, 1 skipped |
+| `a4654f5` | test: `metadata_db` fresh-DB tests (red, Q4) | 8 failed (7 new red + IMF live), 1211 passed, 1 skipped |
+| `9895f43` | fix: `metadata_db` shared ensure-init `_connect` | 1 failed (IMF live), 1218 passed, 1 skipped |
+| `fbd910d` | test: mocked offline IMF WEO tests (red) | 7 failed (6 new red + IMF live), 1218 passed, 1 skipped |
+| `eadab59` | fix: IMF connector configurable URL, sheets by name, derived vintage, sha256, mixed-column stringify | 1 failed (stale live `== 2`), 1224 passed, 1 skipped |
+| `384eeaf` | test: `-m "not network"` in `addopts`, live assertion `> 0` (Q5/Q7) | **0 failed — 1205 passed, 1 skipped, 20 deselected** (59 s) |
+
+Final verification (step 6):
+
+```bash
+.venv/bin/python -m pytest data_pipeline/tests/ -q -m "not network"  # CI parity: 310 passed, 20 deselected
+.venv/bin/python -m pytest -q -rf -m ""                              # incl. live: 1225 passed, 1 skipped, 0 failed
+.venv/bin/python -m pytest data_pipeline/tests/test_remaining_connectors.py::TestIMFWEOConnector::test_auto_download_works -m network -q  # 1 passed (9432 records, WEO_Oct2026)
+```
+
+Notes: ruff/mypy are not installed in the pip venv (Poetry dev deps only; not
+installed here to avoid dependency changes), so lint/typecheck must run via the
+normal Poetry/CI environment. Follow-ups are listed in §7 (mock the other 19
+live tests; scheduled `-m network` CI tripwire — the `imf_weo_url` config
+default will need re-pinning at the next Apr/Oct WEO release).
