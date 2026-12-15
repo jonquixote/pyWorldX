@@ -135,12 +135,17 @@ def _write_workbook(path: Path, sheets: dict[str, pd.DataFrame]) -> Path:
 class _FakeResponse:
     def __init__(self, content: bytes) -> None:
         self.content = content
+        self.closed = False
 
     def raise_for_status(self) -> None:
         pass
 
     def iter_content(self, chunk_size: int = 8192):
-        yield self.content
+        for i in range(0, len(self.content), chunk_size):
+            yield self.content[i:i + chunk_size]
+
+    def close(self) -> None:
+        self.closed = True
 
 
 class _Fake404Response:
@@ -576,6 +581,19 @@ class TestIMFWEOConnectorUnit:
         assert _derive_vintage("https://x/WEOFoo2026.xlsx", ["October 2026 WEO"]) == "WEO_Oct2026"
         # Non-WEO sheet titles don't count as a release title.
         assert _derive_vintage("https://x/download.xlsx", ["May 2026 data"]) == "WEO_unknown"
+        # Five-digit year and mid-word WEO don't match.
+        assert _derive_vintage("https://x/WEOJan20265.xlsx", []) == "WEO_unknown"
+        assert _derive_vintage("https://x/NOTWEOOct2026.xlsx", []) == "WEO_unknown"
+        # Encoded slash in the filename survives segment-first splitting.
+        assert _derive_vintage("https://x/WEO%2FOct2026.xlsx", []) == "WEO_Oct2026"
+        # WEO-adjacent sheet-title match wins; invalid tokens are skipped.
+        assert _derive_vintage(
+            "https://x/download.xlsx", ["January 2020 data; October 2026 WEO"]
+        ) == "WEO_Oct2026"
+        assert _derive_vintage(
+            "https://x/download.xlsx", ["Foo2026 Oct2026 WEO"]
+        ) == "WEO_Oct2026"
+        assert _derive_vintage("https://x/download.xlsx", ["WEOOct2026"]) == "WEO_Oct2026"
 
     def test_non_excel_download_is_an_error_and_is_logged(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -899,6 +917,150 @@ class TestIMFWEOConnectorUnit:
         assert "example.test" in (result.error_message or "")
         rows = _fetch_log_rows(config.metadata_db)
         assert rows and "secret" not in (rows[0][2] or "")
+
+    def test_invalid_ipv6_url_is_an_error_not_an_exception(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def fail_get(url: str, timeout: int | None = None, stream: bool = False) -> None:
+            raise AssertionError("network must not be called for an invalid URL")
+
+        monkeypatch.setattr("data_pipeline.connectors.imf_weo.requests.get", fail_get)
+        config = _imf_config(
+            tmp_path, url="https://user:secret@[::1/WEOOct2026all.xlsx"
+        )
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        result = fetch_imf_weo(config)  # must not raise ValueError
+        assert result.status == "error"
+        assert "invalid" in (result.error_message or "")
+        assert "secret" not in (result.error_message or "")
+
+    def test_userinfo_in_exception_text_is_scrubbed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class _Realistic404:
+            status_code = 404
+
+            def raise_for_status(self) -> None:
+                raise requests.HTTPError(
+                    "404 Client Error: Not Found for url: "
+                    "https://user:secret@example.test/WEOOct2026all.xlsx",
+                    response=self,
+                )
+
+            def close(self) -> None:
+                pass
+
+        monkeypatch.setattr(
+            "data_pipeline.connectors.imf_weo.requests.get",
+            lambda url, timeout=None, stream=True: _Realistic404(),
+        )
+        config = _imf_config(
+            tmp_path, url="https://user:secret@example.test/WEOOct2026all.xlsx"
+        )
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        result = fetch_imf_weo(config)
+        assert result.status == "error"
+        assert "secret" not in (result.error_message or "")
+        rows = _fetch_log_rows(config.metadata_db)
+        assert rows and "secret" not in (rows[0][2] or "")
+
+    def test_success_records_public_url_without_userinfo(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            "data_pipeline.connectors.imf_weo.requests.get",
+            lambda url, timeout=None, stream=True: _FakeResponse(_make_weo_xlsx()),
+        )
+        config = _imf_config(
+            tmp_path, url="https://user:secret@example.test/WEOOct2026all.xlsx"
+        )
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+        from data_pipeline.storage.metadata_db import get_source_info
+
+        result = fetch_imf_weo(config)
+        assert result.status == "success"
+        info = get_source_info(config.metadata_db, "imf")
+        assert info is not None
+        assert "secret" not in (info["url"] or "")
+        assert "example.test" in (info["url"] or "")
+
+    def test_public_url_invalid_port_scrubs_userinfo(self) -> None:
+        from data_pipeline.connectors.imf_weo import _public_url
+
+        out = _public_url("https://user:secret@example.test:99999/x.xlsx")
+        assert "secret" not in out
+        assert "example.test" in out
+
+    def test_response_closed_and_empty_chunks_skipped(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        content = _make_weo_xlsx()
+
+        class _ChunkyFake:
+            closed = False
+
+            def raise_for_status(self) -> None:
+                pass
+
+            def iter_content(self, chunk_size: int = 8192):
+                yield b""
+                yield content[:1024]
+                yield b""
+                yield content[1024:]
+
+            def close(self) -> None:
+                self.closed = True
+
+        fake = _ChunkyFake()
+        monkeypatch.setattr(
+            "data_pipeline.connectors.imf_weo.requests.get",
+            lambda url, timeout=None, stream=True: fake,
+        )
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        result = fetch_imf_weo(config)
+        assert result.status == "success"
+        assert fake.closed is True
+
+    def test_midstream_error_returns_error_and_closes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class _MidStreamFail:
+            closed = False
+
+            def raise_for_status(self) -> None:
+                pass
+
+            def iter_content(self, chunk_size: int = 8192):
+                yield b"PK\x03\x04partial"
+                raise requests.ConnectionError(
+                    "dropped https://user:secret@example.test/x"
+                )
+
+            def close(self) -> None:
+                self.closed = True
+
+        fake = _MidStreamFail()
+        monkeypatch.setattr(
+            "data_pipeline.connectors.imf_weo.requests.get",
+            lambda url, timeout=None, stream=True: fake,
+        )
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        result = fetch_imf_weo(config)
+        assert result.status == "error"
+        assert "dropped" in (result.error_message or "")
+        assert "secret" not in (result.error_message or "")
+        assert fake.closed is True
 
     def test_timeout_returns_clear_error_and_logs(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

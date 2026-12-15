@@ -68,9 +68,12 @@ _FULL_MONTH_YEAR_RE = re.compile(
     r"September|October|November|December)\s+(20\d{2})\b",
     re.IGNORECASE,
 )
-_ABBR_YEAR_RE = re.compile(r"\b([A-Za-z]{3,9})[\s_-]?(20\d{2})\b", re.IGNORECASE)
+# Lookahead so finditer retries at every offset (e.g. the Oct inside
+# "WEOOct2026", where the greedy token at offset 0 is not a month).
+_ABBR_YEAR_RE = re.compile(r"(?=([A-Za-z]{3,9})[\s_-]?(20\d{2})(?!\d))", re.IGNORECASE)
 _FILENAME_VINTAGE_RE = re.compile(
-    r"WEO[\s_.\-]*([A-Za-z]{3,9})[\s_.\-]*(20\d{2})", re.IGNORECASE
+    r"(?<![A-Za-z])WEO[\s_.\-/]*([A-Za-z]{3,9})[\s_.\-]*(20\d{2})(?!\d)",
+    re.IGNORECASE,
 )
 
 
@@ -79,27 +82,36 @@ def _derive_vintage(url: str, sheet_names: list[str]) -> str:
 
     Prefers the release encoded in the download filename
     (``WEOOct2026all.xlsx``, ``WEO_Oct2026all.xlsx``); falls back to a
-    month/year in a sheet title (e.g. the cover sheet ``October 2026 WEO``);
+    month/year in a WEO sheet title (e.g. the cover sheet
+    ``October 2026 WEO``), preferring the match nearest a ``WEO`` token;
     else ``WEO_unknown`` (callers record that provenance gap in notes).
     """
     # Filename only: searching the whole URL would let the hostname, an
     # earlier path segment, or a query parameter win over the actual file.
+    # Split the raw path first, then unquote the segment (%2F stays data).
     try:
-        segment = unquote(urlparse(url).path).rsplit("/", 1)[-1]
+        segment = unquote(urlparse(url).path.rsplit("/", 1)[-1])
     except ValueError:
         segment = url
-    match = _FILENAME_VINTAGE_RE.search(segment)
-    if match and (abbr := _MONTH_ABBR.get(match.group(1).lower())):
-        return f"WEO_{abbr}{match.group(2)}"
+    for match in _FILENAME_VINTAGE_RE.finditer(segment):
+        if abbr := _MONTH_ABBR.get(match.group(1).lower()):
+            return f"WEO_{abbr}{match.group(2)}"
     for name in sheet_names:
         if "weo" not in name.lower():
             continue
-        match = _FULL_MONTH_YEAR_RE.search(name)
-        if match:
-            return f"WEO_{_MONTH_ABBR[match.group(1).lower()]}{match.group(2)}"
-        match = _ABBR_YEAR_RE.search(name)
-        if match and (abbr := _MONTH_ABBR.get(match.group(1).lower())):
-            return f"WEO_{abbr}{match.group(2)}"
+        candidates: list[tuple[int, str]] = []
+        for match in _FULL_MONTH_YEAR_RE.finditer(name):
+            abbr = _MONTH_ABBR[match.group(1).lower()]
+            candidates.append((match.start(), f"WEO_{abbr}{match.group(2)}"))
+        for match in _ABBR_YEAR_RE.finditer(name):
+            if abbr := _MONTH_ABBR.get(match.group(1).lower()):
+                candidates.append((match.start(), f"WEO_{abbr}{match.group(2)}"))
+        if not candidates:
+            continue
+        for start, label in candidates:
+            if "weo" in name[max(0, start - 15):start + 20].lower():
+                return label
+        return candidates[0][1]
     return "WEO_unknown"
 
 
@@ -137,19 +149,31 @@ def _is_null(value: object) -> bool:
         return False
 
 
+_USERINFO_RE = re.compile(r"://[^/\s@]+@")
+
+
+def _scrub_userinfo(text: str) -> str:
+    """Strip ``user:pass@`` from any URL embedded in free text.
+
+    ``requests`` exception messages embed the raw URL, userinfo included,
+    so scrubbing must apply to exception text too, not just our own URL.
+    """
+    return _USERINFO_RE.sub("://", text)
+
+
 def _public_url(url: str) -> str:
     """URL safe for logs/records: userinfo (``user:pass@``) stripped."""
     try:
         parsed = urlparse(url)
         if not parsed.netloc:
-            return url
+            return _scrub_userinfo(url)
         host = parsed.hostname or ""
         if ":" in host and not host.startswith("["):
             host = f"[{host}]"
         netloc = f"{host}:{parsed.port}" if parsed.port else host
         return parsed._replace(netloc=netloc).geturl()
     except (ValueError, AttributeError):
-        return url
+        return _scrub_userinfo(url)
 
 
 def _error_result(
@@ -205,7 +229,15 @@ def fetch_imf_weo(
         )
 
     public_url = _public_url(url)
-    if urlparse(url).scheme.lower() not in {"http", "https"}:
+    try:
+        scheme = urlparse(url).scheme.lower()
+    except ValueError:
+        return _error_result(
+            config, source_id,
+            f"IMF WEO download URL is invalid: {_scrub_userinfo(url)}",
+            t0,
+        )
+    if scheme not in {"http", "https"}:
         return _error_result(
             config, source_id,
             f"IMF WEO download URL must use http(s): {public_url}",
@@ -222,24 +254,33 @@ def fetch_imf_weo(
         )
         return _error_result(
             config, source_id,
-            f"IMF WEO download failed with HTTP {status} for {public_url}: {e}",
+            f"IMF WEO download failed with HTTP {status} for "
+            f"{public_url}: {_scrub_userinfo(str(e))}",
             t0,
         )
     except (requests.RequestException, ValueError) as e:
         return _error_result(
             config, source_id,
-            f"IMF WEO download failed for {public_url}: {e}",
+            f"IMF WEO download failed for {public_url}: {_scrub_userinfo(str(e))}",
             t0,
         )
 
     # Stream with a size cap: the workbook is ~5 MB; never materialise an
-    # unbounded response body from a (mis)configured endpoint.
-    chunks: list[bytes] = []
-    total = 0
+    # unbounded response body from a (mis)configured endpoint. The
+    # response is always closed, including on oversize/error returns.
     try:
+        chunks: list[bytes] = []
+        total = 0
         for chunk in r.iter_content(chunk_size=1024 * 1024):
             if not chunk:
                 continue
+            if isinstance(chunk, str):
+                return _error_result(
+                    config, source_id,
+                    f"IMF WEO download from {public_url} returned a "
+                    f"text chunk instead of bytes.",
+                    t0,
+                )
             total += len(chunk)
             if total > MAX_DOWNLOAD_BYTES:
                 return _error_result(
@@ -249,23 +290,26 @@ def fetch_imf_weo(
                     t0,
                 )
             chunks.append(chunk)
+        content = b"".join(chunks)
+
+        # Verify it's actually an Excel file
+        if content[:4] != b'PK\x03\x04':
+            return _error_result(
+                config, source_id,
+                f"Downloaded file from {public_url} is not a valid Excel file.",
+                t0,
+            )
+
+        return _process_weo_content(config, content, public_url, t0)
     except (requests.RequestException, ValueError) as e:
         return _error_result(
             config, source_id,
-            f"IMF WEO download failed for {public_url}: {e}",
+            f"IMF WEO download failed for {public_url}: {_scrub_userinfo(str(e))}",
             t0,
         )
-    content = b"".join(chunks)
-
-    # Verify it's actually an Excel file
-    if content[:4] != b'PK\x03\x04':
-        return _error_result(
-            config, source_id,
-            f"Downloaded file from {public_url} is not a valid Excel file.",
-            t0,
-        )
-
-    return _process_weo_content(config, content, public_url, t0)
+    finally:
+        with suppress(Exception):
+            r.close()
 
 
 def _process_weo_file(
