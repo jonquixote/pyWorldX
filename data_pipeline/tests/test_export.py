@@ -268,6 +268,13 @@ class TestParquetStoreEdges:
         write_raw(pd.DataFrame({"a": [1, 2]}), "mysource", raw_dir)
         write_raw(pd.DataFrame({"a": [9]}), ".mysource.tmp1", raw_dir)
         write_aligned(pd.DataFrame({"entity": ["x"]}), "e.test", aligned_dir)
+        # write_aligned sanitizes entity dots, so plant the dotfile directly.
+        (aligned_dir / ".tmp1.parquet").write_bytes(
+            (aligned_dir / "e_test.parquet").read_bytes()
+        )
+        from data_pipeline.storage.parquet_store import list_entities
+
+        assert list_entities(aligned_dir) == ["e.test"]
         result = query_across_sources(
             "SELECT count(*) AS n FROM raw_mysource", raw_dir, aligned_dir
         )

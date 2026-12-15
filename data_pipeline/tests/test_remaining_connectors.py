@@ -329,6 +329,11 @@ class TestIMFWEOConnectorUnit:
         assert PipelineConfig(imf_weo_url=b"  https://b.example/x  ").imf_weo_url == (
             "https://b.example/x"
         )
+        # Invalid UTF-8 bytes are a pydantic ValidationError, not a bare decode error.
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError):
+            PipelineConfig(imf_weo_url=b"\xff\xfe")
         # Explicit API keys skip their env fallbacks entirely.
         keyed = PipelineConfig(
             fred_api_key="f", eia_api_key="e", faostat_token="t"
@@ -862,8 +867,8 @@ class TestIMFWEOConnectorUnit:
         config = _imf_config(tmp_path)
 
         from data_pipeline.connectors.imf_weo import fetch_imf_weo
+        from data_pipeline.storage.metadata_db import get_source_info
         from data_pipeline.storage.metadata_db import (
-            get_source_info,
             record_source_version as real_record_source_version,
         )
 
@@ -1269,6 +1274,40 @@ class TestIMFWEOConnectorUnit:
         assert _public_url("https://user:secret@[::1]:8080/x.xlsx") == (
             "https://[::1]:8080/x.xlsx"
         )
+        assert _public_url(None) == "None"  # type: ignore[arg-type]
+
+    def test_bytes_and_nonstring_urls_via_model_copy(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # model_copy(update=...) bypasses validation: fetch must decode
+        # bytes or return a logged error, never raise TypeError.
+        seen: dict[str, str] = {}
+
+        def fake_get(url: str, timeout: int | None = None, stream: bool = False) -> _FakeResponse:
+            seen["url"] = url
+            return _FakeResponse(_make_weo_xlsx())
+
+        monkeypatch.setattr("data_pipeline.connectors.imf_weo.requests.get", fake_get)
+        base = _imf_config(tmp_path)
+        copied = base.model_copy(
+            update={"imf_weo_url": b"https://example.test/WEOOct2026all.xlsx"}
+        )
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        ok = fetch_imf_weo(copied)
+        assert ok.status == "success"
+        assert seen["url"] == "https://example.test/WEOOct2026all.xlsx"
+
+        bad_utf8 = base.model_copy(update={"imf_weo_url": b"\xff\xfe"})
+        result = fetch_imf_weo(bad_utf8)  # must not raise
+        assert result.status == "error"
+        assert "UTF-8" in (result.error_message or "")
+
+        non_string = base.model_copy(update={"imf_weo_url": 12345})
+        result2 = fetch_imf_weo(non_string)  # must not raise
+        assert result2.status == "error"
+        assert "must be a string" in (result2.error_message or "")
 
     def test_raise_for_status_value_error_closes_response(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

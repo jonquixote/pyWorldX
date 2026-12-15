@@ -53,7 +53,10 @@ class PipelineConfig(BaseModel):
         if isinstance(data.get("imf_weo_url"), str):
             data["imf_weo_url"] = data["imf_weo_url"].strip()
         elif isinstance(data.get("imf_weo_url"), bytes):
-            data["imf_weo_url"] = data["imf_weo_url"].decode().strip()
+            try:
+                data["imf_weo_url"] = data["imf_weo_url"].decode().strip()
+            except UnicodeDecodeError:
+                pass  # leave bytes for pydantic to reject as ValidationError
         if "imf_weo_url" not in data:
             env_weo_url = os.environ.get("IMF_WEO_URL")
             if env_weo_url is not None:

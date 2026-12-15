@@ -21,6 +21,7 @@ import io
 import os
 import re
 import shutil
+import stat as stat_module
 import time
 import uuid
 from contextlib import suppress
@@ -179,8 +180,8 @@ def _public_url(url: str) -> str:
             host = f"[{host}]"
         netloc = f"{host}:{parsed.port}" if parsed.port else host
         return parsed._replace(netloc=netloc).geturl()
-    except (ValueError, AttributeError):
-        return _scrub_userinfo(url)
+    except (ValueError, AttributeError, TypeError):
+        return _scrub_userinfo(url if isinstance(url, str) else str(url))
 
 
 def _error_result(
@@ -217,16 +218,51 @@ def fetch_imf_weo(
     # silent fallthrough to a network download.
     if local_file is not None:
         local_path = Path(local_file)
-        if not local_path.is_file():
+        try:
+            local_stat = local_path.stat()
+        except OSError:
             return _error_result(
                 config, source_id,
                 f"Local WEO file not found or not a regular file: {local_path}",
                 t0,
             )
+        if not stat_module.S_ISREG(local_stat.st_mode):
+            return _error_result(
+                config, source_id,
+                f"Local WEO file not found or not a regular file: {local_path}",
+                t0,
+            )
+        if local_stat.st_size > MAX_DOWNLOAD_BYTES:
+            return _error_result(
+                config, source_id,
+                f"Local WEO file {local_path} exceeds the "
+                f"{MAX_DOWNLOAD_BYTES}-byte size limit.",
+                t0,
+            )
         return _process_weo_file(config, local_path, t0)
 
     # Auto-download from the configured URL (no release URL in logic).
-    url = (getattr(config, "imf_weo_url", None) or "").strip()
+    # Tolerate bytes/non-string values smuggled in via model_copy(update=...)
+    # (which bypasses validation): decode or error, never raise TypeError.
+    raw_url = getattr(config, "imf_weo_url", None)
+    if isinstance(raw_url, bytes):
+        try:
+            raw_url = raw_url.decode()
+        except UnicodeDecodeError:
+            return _error_result(
+                config, source_id,
+                f"IMF WEO download URL is not valid UTF-8: "
+                f"{_scrub_userinfo(repr(raw_url))}",
+                t0,
+            )
+    if raw_url is not None and not isinstance(raw_url, str):
+        return _error_result(
+            config, source_id,
+            f"IMF WEO download URL must be a string, "
+            f"got {type(raw_url).__name__}.",
+            t0,
+        )
+    url = (raw_url or "").strip()
     if not url:
         return _error_result(
             config, source_id,
@@ -304,17 +340,6 @@ def fetch_imf_weo(
                     t0,
                 )
             chunks.append(chunk)
-        content = b"".join(chunks)
-
-        # Verify it's actually an Excel file
-        if content[:4] != b'PK\x03\x04':
-            return _error_result(
-                config, source_id,
-                f"Downloaded file from {public_url} is not a valid Excel file.",
-                t0,
-            )
-
-        return _process_weo_content(config, content, public_url, t0)
     except (requests.RequestException, ValueError) as e:
         return _error_result(
             config, source_id,
@@ -324,6 +349,18 @@ def fetch_imf_weo(
     finally:
         with suppress(Exception):
             r.close()
+
+    content = b"".join(chunks)
+
+    # Verify it's actually an Excel file
+    if content[:4] != b'PK\x03\x04':
+        return _error_result(
+            config, source_id,
+            f"Downloaded file from {public_url} is not a valid Excel file.",
+            t0,
+        )
+
+    return _process_weo_content(config, content, public_url, t0)
 
 
 def _process_weo_file(
@@ -336,13 +373,6 @@ def _process_weo_file(
         return _error_result(
             config, "imf_weo",
             f"Could not read local WEO file {local_file}: {e}",
-            t0,
-        )
-    if len(content) > MAX_DOWNLOAD_BYTES:
-        return _error_result(
-            config, "imf_weo",
-            f"Local WEO file {local_file} exceeds the "
-            f"{MAX_DOWNLOAD_BYTES}-byte size limit.",
             t0,
         )
     return _process_weo_content(config, content, str(local_file), t0)

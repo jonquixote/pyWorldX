@@ -107,7 +107,11 @@ def list_entities(aligned_dir: Path) -> list[str]:
     """List all entity names in the aligned store."""
     if not aligned_dir.exists():
         return []
-    return [p.stem.replace("_", ".") for p in aligned_dir.glob("*.parquet")]
+    return [
+        p.stem.replace("_", ".")
+        for p in aligned_dir.glob("*.parquet")
+        if not p.name.startswith(".")
+    ]
 
 
 def query_across_sources(
@@ -135,6 +139,8 @@ def query_across_sources(
             con.register(table_name, con.read_parquet(str(p)))
     if aligned_dir.exists():
         for p in aligned_dir.glob("*.parquet"):
+            if p.name.startswith("."):  # skip in-flight temp publishes
+                continue
             table_name = f"aligned_{p.stem}"
             con.register(table_name, con.read_parquet(str(p)))
     result = con.execute(query).fetchdf()
