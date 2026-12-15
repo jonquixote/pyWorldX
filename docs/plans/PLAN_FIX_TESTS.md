@@ -102,7 +102,8 @@ Forecasts Database" file. Verified live with `requests` (same call the code make
   — verified **200**, `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`,
   ≈5.4 MB download, `PK\x03\x04` header (the code's existing validity check). The
   dataset landing page itself returns 403 to `requests`, so the file URL cannot be
-  reliably scraped from HTML at runtime; it must be pinned in code (see risk in Q1).
+  reliably scraped from HTML at runtime; it must be pinned in configuration
+  (implemented as the overridable `imf_weo_url` config default — see Q1 decision).
 
 ### Defect 2 (category a — code bug) — CONFIRMED, and systemic
 
@@ -197,7 +198,9 @@ first (TDD) so each fix has a red→green demonstration:
    real sha256. Mocked tests from step 3 define the expected contract.
 5. **Network-by-default hygiene (row 2).** `addopts` change in `pyproject.toml`;
    rewrite the live IMF test's assertion (`> 0`); verify all three invocation styles (§5).
-6. **Full verification (§5)**, then stop and report. No commit/push without approval.
+6. **Full verification (§5)**, then stop and report. *(Historical plan text —
+   superseded: implementation was approved and committed per-step on this
+   branch; no push/merge was performed. See §8.)*
 
 Explicit non-goals: no core-engine (`pyworldx/`) changes, no Poetry/lockfile changes,
 no new mocking library, no GRIP-USGS-PIPELINE access, no `.env` changes.
@@ -230,7 +233,8 @@ All commands use the venv interpreter per project guidance (not bare `pytest`/`p
 #    expect: 0 failed (the live IMF test now hits the verified data.imf.org URL), 1 skipped
 
 # 7) Lint/typecheck on touched files (note: pyproject mypy overrides ignore data_pipeline.*)
-.venv/bin/ruff check data_pipeline/storage/metadata_db.py data_pipeline/connectors/imf_weo.py data_pipeline/tests/test_metadata_db.py data_pipeline/tests/test_remaining_connectors.py
+ruff check data_pipeline/storage/metadata_db.py data_pipeline/connectors/imf_weo.py data_pipeline/tests/test_metadata_db.py data_pipeline/tests/test_remaining_connectors.py
+# (ruff/mypy are Poetry dev deps and are not installed in the pip venv — see §8)
 .venv/bin/python -m pytest --collect-only -q -m network   # sanity: live selection still = 20 (+ any renamed)
 ```
 
@@ -298,8 +302,10 @@ the `imf_weo_url` config default).
 
 ---
 
-*Stop point: this plan is ready for review. No implementation will start until approved.*
-*(Superseded: approved by owner — see "Approved decisions" at the top.)*
+*Historical stop point (plan stage): implementation waited for owner approval.
+Superseded — approved and implemented; see "Approved decisions" at the top and
+the implementation record in §8 (plus the post-review hardening summarized
+in §9).*
 
 ---
 
@@ -329,3 +335,26 @@ installed here to avoid dependency changes), so lint/typecheck must run via the
 normal Poetry/CI environment. Follow-ups are listed in §7 (mock the other 19
 live tests; scheduled `-m network` CI tripwire — the `imf_weo_url` config
 default will need re-pinning at the next Apr/Oct WEO release).
+
+---
+
+## 9. Post-review hardening (independent subagent review, approve-with-fixes)
+
+Review findings F1–F11 (1 major, 6 minor, 4 nit; no blockers) were all addressed:
+
+- `7cd6a62` — `metadata_db` connections closed on every path incl. setup
+  failure; fresh-DB tests now assert persisted rows (F5/F7); annotations (F10).
+- `4781bbf` — presence-based `imf_weo_url` precedence: explicit `""`/`None`
+  beats env and reliably disables; empty env disables (F2).
+- `d7a5380` — missing/empty data sheet is a clear logged error, not silent
+  partial success (F1); best-effort error logging, `is_file()` local guard,
+  storage-failure guard (F3); scalar-safe mixed-column stringify (F4);
+  vintage separators/any-month + `WEO_unknown` provenance note (F8).
+- `afdb06e` — branch tests for Timeout / no-response HTTPError / corrupt-PK /
+  only-cover / vintage-fallback / unknown-vintage note; stronger 404,
+  non-Excel, checksum, and mixed-column assertions; 100-char lines (F6/F7/F9/F10).
+- This commit — stale plan wording cleaned up (F11).
+
+Verification after hardening: default suite **1217 passed, 1 skipped,
+20 deselected, 0 failed**; including-network gate re-run at the end of the
+hardening pass (see branch tip). Still not pushed/merged.
