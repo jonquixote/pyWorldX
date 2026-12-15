@@ -299,7 +299,6 @@ def _process_weo_content(
                 t0,
             )
         frames = []
-        column_sets: dict[str, set] = {}
         for sheet in DATA_SHEETS:
             df = pd.read_excel(workbook, sheet_name=sheet)
             if df.empty:
@@ -331,17 +330,14 @@ def _process_weo_content(
                     f"found {list(df.columns)[:10]}.",
                     t0,
                 )
-            column_sets[sheet] = set(df.columns)
             df = df.copy()
             df["sheet_name"] = sheet
             frames.append(df)
-        if len({frozenset(s) for s in column_sets.values()}) > 1:
-            return _error_result(
-                config, source_id,
-                f"WEO data sheets have inconsistent columns: "
-                f"{ {k: sorted(v) for k, v in column_sets.items()} }",
-                t0,
-            )
+        # NOTE: column sets are NOT required to be identical across sheets —
+        # the live workbook itself differs (Countries carries
+        # ``METHODOLOGY.ID`` where the other sheets carry ``METHODOLOGY``).
+        # Concat below unions them (missing entries become null); the
+        # sentinel-column check above guards against a shifted header row.
         # Drop per-frame all-NA columns before concat (deprecated pandas
         # behaviour otherwise) and align to the union of columns explicitly.
         frames = [f.dropna(axis=1, how="all") for f in frames]

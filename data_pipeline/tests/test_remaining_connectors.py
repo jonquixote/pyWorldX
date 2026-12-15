@@ -282,7 +282,7 @@ class TestIMFWEOConnectorUnit:
         assert result.status == "success"
         assert seen["url"] == "https://example.test/env/WEOOct2026all.xlsx"
 
-    def test_config_url_precedence(self, monkeypatch) -> None:
+    def test_config_url_precedence(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # Explicit beats env; explicit ""/None disables even with env set;
         # empty/whitespace env disables; no env keeps the config default.
         monkeypatch.setenv("IMF_WEO_URL", "https://env.example/WEOApr2027all.xlsx")
@@ -324,8 +324,11 @@ class TestIMFWEOConnectorUnit:
 
         assert result.status == "error"
         assert "IMF_WEO_URL" in (result.error_message or "")
+        rows = _fetch_log_rows(config.metadata_db)
+        assert len(rows) == 1 and rows[0][1] == "error"
+        assert "IMF_WEO_URL" in (rows[0][2] or "")
 
-    def test_missing_data_sheet_is_an_error(self, tmp_path) -> None:
+    def test_missing_data_sheet_is_an_error(self, tmp_path: Path) -> None:
         local = _write_workbook(tmp_path / "WEOOct2026all.xlsx", {
             "October 2026 WEO": pd.DataFrame({"title": ["cover"]}),
             "Countries": pd.DataFrame([[1.0]], columns=["2025"]),
@@ -342,7 +345,7 @@ class TestIMFWEOConnectorUnit:
         assert "Commodity Prices" in (result.error_message or "")
         assert read_raw("imf_weo", config.raw_dir) is None
 
-    def test_empty_data_sheet_is_an_error(self, tmp_path) -> None:
+    def test_empty_data_sheet_is_an_error(self, tmp_path: Path) -> None:
         local = _write_workbook(tmp_path / "WEOOct2026all.xlsx", {
             "Countries": _sentinel_frame(1.0),
             "Country Groups": _sentinel_frame(2.0),
@@ -356,6 +359,10 @@ class TestIMFWEOConnectorUnit:
         assert result.status == "error"
         assert "Commodity Prices" in (result.error_message or "")
         assert "empty" in (result.error_message or "")
+
+        from data_pipeline.storage.parquet_store import read_raw
+
+        assert read_raw("imf_weo", config.raw_dir) is None
 
     def test_int_and_str_year_headers_merge_into_one_column(
         self, tmp_path: Path
@@ -379,9 +386,11 @@ class TestIMFWEOConnectorUnit:
         assert list(df.columns).count("2025") == 1
         assert sorted(df["2025"].dropna().astype(float)) == [1.0, 2.0, 3.0]
 
-    def test_inconsistent_columns_across_sheets_is_an_error(
+    def test_divergent_columns_across_sheets_union_with_nulls(
         self, tmp_path: Path
     ) -> None:
+        # The live workbook's sheets differ by a column (METHODOLOGY.ID vs
+        # METHODOLOGY), so divergent sets union with nulls, not an error.
         local = _write_workbook(tmp_path / "WEOOct2026all.xlsx", {
             "Countries": _sentinel_frame(1.0, year_col="2025"),
             "Country Groups": _sentinel_frame(2.0, year_col="2026"),
@@ -393,9 +402,12 @@ class TestIMFWEOConnectorUnit:
         from data_pipeline.storage.parquet_store import read_raw
 
         result = fetch_imf_weo(config, local_file=local)
-        assert result.status == "error"
-        assert "inconsistent columns" in (result.error_message or "")
-        assert read_raw("imf_weo", config.raw_dir) is None
+        assert result.status == "success"
+        df = read_raw("imf_weo", config.raw_dir)
+        assert df is not None and len(df) == 3
+        assert {c for c in df.columns if c in ("2025", "2026")} == {"2025", "2026"}
+        assert df["2025"].isna().sum() == 1  # the Country Groups row
+        assert df["2026"].isna().sum() == 2
 
     def test_missing_sentinel_columns_is_an_error(self, tmp_path: Path) -> None:
         frame = pd.DataFrame([[1.0]], columns=["2025"])
@@ -670,7 +682,9 @@ class TestIMFWEOConnectorUnit:
         assert result.status == "error"
         assert "example.test" in (result.error_message or "")
         assert "timed out" in (result.error_message or "")
-        assert len(_fetch_log_rows(config.metadata_db)) == 1
+        rows = _fetch_log_rows(config.metadata_db)
+        assert len(rows) == 1 and rows[0][1] == "error"
+        assert "timed out" in (rows[0][2] or "")
 
     def test_http_error_without_response_reports_unknown_status(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -686,6 +700,9 @@ class TestIMFWEOConnectorUnit:
         result = fetch_imf_weo(config)
         assert result.status == "error"
         assert "HTTP unknown" in (result.error_message or "")
+        rows = _fetch_log_rows(config.metadata_db)
+        assert len(rows) == 1 and rows[0][1] == "error"
+        assert "HTTP unknown" in (rows[0][2] or "")
 
     def test_corrupt_excel_after_pk_header_is_an_error(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -701,7 +718,9 @@ class TestIMFWEOConnectorUnit:
         result = fetch_imf_weo(config)
         assert result.status == "error"
         assert "Could not parse" in (result.error_message or "")
-        assert len(_fetch_log_rows(config.metadata_db)) == 1
+        rows = _fetch_log_rows(config.metadata_db)
+        assert len(rows) == 1 and rows[0][1] == "error"
+        assert "Could not parse" in (rows[0][2] or "")
 
     def test_only_cover_sheet_workbook_is_an_error(self, tmp_path: Path) -> None:
         local = _write_workbook(tmp_path / "WEOOct2026all.xlsx", {
@@ -710,10 +729,14 @@ class TestIMFWEOConnectorUnit:
         config = _imf_config(tmp_path)
 
         from data_pipeline.connectors.imf_weo import fetch_imf_weo
+        from data_pipeline.storage.parquet_store import read_raw
 
         result = fetch_imf_weo(config, local_file=local)
         assert result.status == "error"
         assert "Countries" in (result.error_message or "")
+        assert read_raw("imf_weo", config.raw_dir) is None
+        rows = _fetch_log_rows(config.metadata_db)
+        assert len(rows) == 1 and rows[0][1] == "error"
 
     def test_vintage_falls_back_to_cover_sheet_title(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -766,12 +789,30 @@ class TestIMFWEOConnector:
                 metadata_db=Path(tmpdir) / "metadata.db",
             )
             
-            from data_pipeline.connectors.imf_weo import fetch_imf_weo
+            from data_pipeline.connectors.imf_weo import DATA_SHEETS, fetch_imf_weo
+            from data_pipeline.storage.metadata_db import get_source_info
+            from data_pipeline.storage.parquet_store import read_raw
+
             result = fetch_imf_weo(config)
             # Live test (opt in with -m network): the configured IMF WEO
-            # entire-dataset URL is reachable and yields real data rows.
+            # entire-dataset URL is reachable and yields real data rows
+            # in a parquet that the pipeline itself can read back.
             assert result.status == "success"
             assert result.records_fetched > 0
+            assert result.checksum_sha256 is not None
+            assert len(result.checksum_sha256) == 64
+            assert result.source_version is not None
+            assert result.source_version.startswith("WEO_")
+            assert result.source_version != "WEO_unknown"
+            df = read_raw("imf_weo", config.raw_dir)
+            assert df is not None and len(df) == result.records_fetched
+            per_sheet = df["sheet_name"].value_counts()
+            for sheet in DATA_SHEETS:
+                assert per_sheet.get(sheet, 0) > 0
+            info = get_source_info(config.metadata_db, "imf")
+            assert info is not None
+            assert info["version"] == result.source_version
+            assert info["checksum_sha256"] == result.checksum_sha256
 
 
 class TestNasaEarthdataConnector:
