@@ -120,6 +120,13 @@ def _make_weo_xlsx() -> bytes:
     return buf.getvalue()
 
 
+def _sentinel_frame(value: float, year_col: object = "2025") -> pd.DataFrame:
+    return pd.DataFrame(
+        [["ds", "sc", "cid", value]],
+        columns=["DATASET", "SERIES_CODE", "COUNTRY.ID", year_col],
+    )
+
+
 def _write_workbook(path: Path, sheets: dict[str, pd.DataFrame]) -> Path:
     with pd.ExcelWriter(path, engine="openpyxl") as writer:
         for name, frame in sheets.items():
@@ -334,9 +341,9 @@ class TestIMFWEOConnectorUnit:
 
     def test_empty_data_sheet_is_an_error(self, tmp_path) -> None:
         local = _write_workbook(tmp_path / "WEOOct2026all.xlsx", {
-            "Countries": pd.DataFrame([[1.0]], columns=["2025"]),
-            "Country Groups": pd.DataFrame([[2.0]], columns=["2025"]),
-            "Commodity Prices": pd.DataFrame(columns=["2025"]),  # header only
+            "Countries": _sentinel_frame(1.0),
+            "Country Groups": _sentinel_frame(2.0),
+            "Commodity Prices": _sentinel_frame(3.0).iloc[0:0],  # header only
         })
         config = _imf_config(tmp_path)
 
@@ -347,12 +354,95 @@ class TestIMFWEOConnectorUnit:
         assert "Commodity Prices" in (result.error_message or "")
         assert "empty" in (result.error_message or "")
 
+    def test_int_and_str_year_headers_merge_into_one_column(
+        self, tmp_path: Path
+    ) -> None:
+        # Excel header cells are typed: one sheet may carry 2025 as an int,
+        # another as a string. They must land in ONE readable column.
+        local = _write_workbook(tmp_path / "WEOOct2026all.xlsx", {
+            "Countries": _sentinel_frame(1.0, year_col=2025),
+            "Country Groups": _sentinel_frame(2.0, year_col="2025"),
+            "Commodity Prices": _sentinel_frame(3.0, year_col="2025"),
+        })
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+        from data_pipeline.storage.parquet_store import read_raw
+
+        result = fetch_imf_weo(config, local_file=local)
+        assert result.status == "success"
+        df = read_raw("imf_weo", config.raw_dir)  # must not raise ArrowInvalid
+        assert df is not None
+        assert list(df.columns).count("2025") == 1
+        assert sorted(df["2025"].dropna().astype(float)) == [1.0, 2.0, 3.0]
+
+    def test_inconsistent_columns_across_sheets_is_an_error(
+        self, tmp_path: Path
+    ) -> None:
+        local = _write_workbook(tmp_path / "WEOOct2026all.xlsx", {
+            "Countries": _sentinel_frame(1.0, year_col="2025"),
+            "Country Groups": _sentinel_frame(2.0, year_col="2026"),
+            "Commodity Prices": _sentinel_frame(3.0, year_col="2025"),
+        })
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+        from data_pipeline.storage.parquet_store import read_raw
+
+        result = fetch_imf_weo(config, local_file=local)
+        assert result.status == "error"
+        assert "inconsistent columns" in (result.error_message or "")
+        assert read_raw("imf_weo", config.raw_dir) is None
+
+    def test_missing_sentinel_columns_is_an_error(self, tmp_path: Path) -> None:
+        frame = pd.DataFrame([[1.0]], columns=["2025"])
+        local = _write_workbook(tmp_path / "WEOOct2026all.xlsx", {
+            "Countries": frame,
+            "Country Groups": frame,
+            "Commodity Prices": frame,
+        })
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        result = fetch_imf_weo(config, local_file=local)
+        assert result.status == "error"
+        assert "DATASET" in (result.error_message or "")
+
+    def test_reserved_column_in_sheet_is_an_error(self, tmp_path: Path) -> None:
+        bad = _sentinel_frame(1.0)
+        bad["sheet_name"] = "collision"
+        local = _write_workbook(tmp_path / "WEOOct2026all.xlsx", {
+            "Countries": bad,
+            "Country Groups": _sentinel_frame(2.0),
+            "Commodity Prices": _sentinel_frame(3.0),
+        })
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        result = fetch_imf_weo(config, local_file=local)
+        assert result.status == "error"
+        assert "reserved" in (result.error_message or "")
+
     def test_stringify_mixed_columns_handles_list_and_na(self) -> None:
         from data_pipeline.connectors.imf_weo import _stringify_mixed_columns
 
         df = pd.DataFrame({"c": pd.Series([2025, "FY2025/26", pd.NA, [1, 2]], dtype=object)})
         out = _stringify_mixed_columns(df)
         assert out["c"].tolist() == ["2025", "FY2025/26", None, "[1, 2]"]
+        # All-list column (no text) is stringified too.
+        lists = _stringify_mixed_columns(
+            pd.DataFrame({"c": pd.Series([[1, 2], ["a"]], dtype=object)})
+        )
+        assert lists["c"].tolist() == ["[1, 2]", "['a']"]
+        # Duplicate labels: conversion is positional, columns don't bleed.
+        dup = pd.DataFrame(
+            [[2025, 2025], ["FY2025/26", 999]], columns=["c", "c"]
+        )
+        out_dup = _stringify_mixed_columns(dup)
+        assert out_dup.iloc[:, 0].tolist() == ["2025", "FY2025/26"]
+        assert out_dup.iloc[:, 1].tolist() == [2025, 999]
 
     def test_derive_vintage_filename_variants(self) -> None:
         from data_pipeline.connectors.imf_weo import _derive_vintage
@@ -456,9 +546,9 @@ class TestIMFWEOConnectorUnit:
 
     def test_unknown_vintage_is_noted_in_metadata(self, tmp_path: Path) -> None:
         local = _write_workbook(tmp_path / "generic.xlsx", {
-            "Countries": pd.DataFrame([[1.0]], columns=["2025"]),
-            "Country Groups": pd.DataFrame([[2.0]], columns=["2025"]),
-            "Commodity Prices": pd.DataFrame([[3.0]], columns=["2025"]),
+            "Countries": _sentinel_frame(1.0),
+            "Country Groups": _sentinel_frame(2.0),
+            "Commodity Prices": _sentinel_frame(3.0),
         })
         config = _imf_config(tmp_path)
 

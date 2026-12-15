@@ -37,6 +37,11 @@ from data_pipeline.storage.parquet_store import write_raw
 # sheet of that workbook is a cover/title sheet and must never be read as data.
 DATA_SHEETS = ("Countries", "Country Groups", "Commodity Prices")
 
+# Header sentinels every data sheet must carry, and column names this
+# connector assigns itself (a sheet carrying its own would be overwritten).
+REQUIRED_COLUMNS = {"DATASET", "SERIES_CODE", "COUNTRY.ID"}
+RESERVED_COLUMNS = {"sheet_name", "source_id", "source_variable"}
+
 _MONTH_ABBR = {
     "january": "Jan", "jan": "Jan", "february": "Feb", "feb": "Feb",
     "march": "Mar", "mar": "Mar", "april": "Apr", "apr": "Apr",
@@ -85,15 +90,20 @@ def _stringify_mixed_columns(df: pd.DataFrame) -> pd.DataFrame:
     int64 and fails on the strings. Mixed text/non-text columns are stored
     as text (nulls preserved); homogeneous columns are left untouched.
     """
-    for col, series in list(df.items()):
-        if not isinstance(series, pd.Series) or series.dtype != object:
+    # Positional (isetitem), not label-based: duplicate-labelled columns
+    # must not broadcast one column's conversion onto another.
+    for i in range(df.shape[1]):
+        series = df.iloc[:, i]
+        if series.dtype != object:
             continue
-        non_null = series.map(lambda v: not _is_null(v))
-        present = series[non_null]
+        present = series[series.map(lambda v: not _is_null(v))]
         has_text = present.map(lambda v: isinstance(v, str)).any()
         has_other = present.map(lambda v: not isinstance(v, str)).any()
-        if has_text and has_other:
-            df[col] = series.map(lambda v: None if _is_null(v) else str(v))
+        has_non_scalar = present.map(
+            lambda v: isinstance(v, (list, dict, set, tuple))
+        ).any()
+        if (has_text and has_other) or has_non_scalar:
+            df.isetitem(i, series.map(lambda v: None if _is_null(v) else str(v)))
     return df
 
 
@@ -218,6 +228,7 @@ def _process_weo_content(
                 t0,
             )
         frames = []
+        column_sets: dict[str, set] = {}
         for sheet in DATA_SHEETS:
             df = pd.read_excel(workbook, sheet_name=sheet)
             if df.empty:
@@ -226,10 +237,46 @@ def _process_weo_content(
                     f"WEO data sheet {sheet!r} is empty.",
                     t0,
                 )
+            # Normalise header labels to str: Excel header cells are typed,
+            # so one sheet may use int years (2025) and another strings
+            # ("2025"); concat would then emit duplicate parquet fields
+            # that read_raw cannot read back. str() preserves pandas'
+            # duplicate mangling (2025, 2025.1).
+            df.columns = [str(c) for c in df.columns]
+            reserved = RESERVED_COLUMNS & set(df.columns)
+            if reserved:
+                return _error_result(
+                    config, source_id,
+                    f"WEO data sheet {sheet!r} contains reserved "
+                    f"column(s) {sorted(reserved)}.",
+                    t0,
+                )
+            missing_cols = REQUIRED_COLUMNS - set(df.columns)
+            if missing_cols:
+                return _error_result(
+                    config, source_id,
+                    f"WEO data sheet {sheet!r} is missing expected "
+                    f"column(s) {sorted(missing_cols)}; "
+                    f"found {list(df.columns)[:10]}.",
+                    t0,
+                )
+            column_sets[sheet] = set(df.columns)
             df = df.copy()
             df["sheet_name"] = sheet
             frames.append(df)
-        df = pd.concat(frames, ignore_index=True)
+        if len({frozenset(s) for s in column_sets.values()}) > 1:
+            return _error_result(
+                config, source_id,
+                f"WEO data sheets have inconsistent columns: "
+                f"{ {k: sorted(v) for k, v in column_sets.items()} }",
+                t0,
+            )
+        # Drop per-frame all-NA columns before concat (deprecated pandas
+        # behaviour otherwise) and align to the union of columns explicitly.
+        frames = [f.dropna(axis=1, how="all") for f in frames]
+        all_cols = list(dict.fromkeys(c for f in frames for c in f.columns))
+        frames = [f.reindex(columns=all_cols) for f in frames]
+        df = pd.concat(frames, ignore_index=True, sort=False)
         df = _stringify_mixed_columns(df)
     except Exception as e:
         return _error_result(
