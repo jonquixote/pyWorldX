@@ -455,13 +455,15 @@ def _process_weo_content(
     # Publish with compensation. Filesystem + SQLite cannot be jointly
     # atomic (no shared transaction), so: snapshot the prior DB row,
     # write a unique temp parquet, hardlink-backup any prior parquet,
-    # rename into place, then record metadata. On any Exception the
-    # prior parquet and DB row are restored best-effort and the temp
-    # files removed — a fetch reporting "error" exposes no new data.
-    # Residual window: a hard kill (power loss / SIGKILL) between the
-    # rename and the metadata commit can leave DB and parquet briefly
-    # describing different vintages until the next successful fetch;
-    # the parquet body itself is never partially visible to readers.
+    # rename into place, then record metadata. On any failure —
+    # Exception or BaseException (e.g. KeyboardInterrupt) — the prior
+    # parquet and DB row are restored best-effort and temp files
+    # removed, so a fetch that did not report success exposes no new
+    # data. Residual windows: a hard kill (power loss / SIGKILL)
+    # between rename and metadata commit, and concurrent publishes
+    # racing on final_path/DB snapshot, can leave DB and parquet
+    # briefly describing different vintages until the next successful
+    # fetch; the parquet body itself is never partially visible.
     unique = uuid.uuid4().hex
     tmp_source_id = f".{source_id}.tmp{unique}"
     tmp_path = config.raw_dir / f"{tmp_source_id}.parquet"
@@ -470,6 +472,34 @@ def _process_weo_content(
     published = False
     backed_up = False
     prior_row = None
+
+    def _compensate() -> None:
+        with suppress(OSError):
+            tmp_path.unlink(missing_ok=True)
+        if published:
+            with suppress(OSError):
+                if backed_up:
+                    os.replace(backup_path, final_path)
+                else:
+                    final_path.unlink(missing_ok=True)
+            with suppress(Exception):
+                if prior_row is not None:
+                    record_source_version(
+                        config.metadata_db, "imf", prior_row["version"],
+                        checksum=prior_row["checksum_sha256"] or "",
+                        records=prior_row["records_fetched"] or 0,
+                        fetched_at=prior_row["fetched_at"],
+                        url=prior_row["url"],
+                        fmt=prior_row["format"] or "xlsx",
+                        notes=prior_row["notes"],
+                    )
+                else:
+                    delete_source_version(config.metadata_db, "imf")
+        else:
+            # Also removes a partial backup left by a failed copy2.
+            with suppress(OSError):
+                backup_path.unlink(missing_ok=True)
+
     try:
         prior_row = get_source_info(config.metadata_db, "imf")
         write_raw(df, tmp_source_id, config.raw_dir)
@@ -501,40 +531,14 @@ def _process_weo_content(
             with suppress(OSError):
                 backup_path.unlink(missing_ok=True)
     except Exception as e:
-        with suppress(OSError):
-            tmp_path.unlink(missing_ok=True)
-        if published:
-            with suppress(OSError):
-                if backed_up:
-                    os.replace(backup_path, final_path)
-                else:
-                    final_path.unlink(missing_ok=True)
-            with suppress(Exception):
-                if prior_row is not None:
-                    record_source_version(
-                        config.metadata_db, "imf", prior_row["version"],
-                        checksum=prior_row["checksum_sha256"] or "",
-                        records=prior_row["records_fetched"] or 0,
-                        fetched_at=prior_row["fetched_at"],
-                        url=prior_row["url"],
-                        fmt=prior_row["format"] or "xlsx",
-                        notes=prior_row["notes"],
-                    )
-                else:
-                    delete_source_version(config.metadata_db, "imf")
-        elif backed_up:
-            with suppress(OSError):
-                backup_path.unlink(missing_ok=True)
+        _compensate()
         return _error_result(
             config, source_id,
             f"Could not store WEO data: {e}",
             t0,
         )
     except BaseException:
-        with suppress(OSError):
-            tmp_path.unlink(missing_ok=True)
-        with suppress(OSError):
-            backup_path.unlink(missing_ok=True)
+        _compensate()
         raise
 
     return FetchResult(

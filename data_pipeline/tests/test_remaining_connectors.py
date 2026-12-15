@@ -550,7 +550,8 @@ class TestIMFWEOConnectorUnit:
         assert result.status == "success"
         df = read_raw("imf_weo", config.raw_dir)
         assert df is not None
-        assert df["ONLY_BOOL"].iloc[0] == True  # noqa: E712 - bool identity/value
+        assert df["ONLY_BOOL"].dtype == object
+        assert df["ONLY_BOOL"].iloc[0] is True
         assert df["ONLY_BOOL"].isna().sum() == 2
 
     def test_stringify_mixed_columns_handles_list_and_na(self) -> None:
@@ -809,6 +810,51 @@ class TestIMFWEOConnectorUnit:
         write_raw(pd.DataFrame({"a": [1]}), "real_source", tmp_path)
         write_raw(pd.DataFrame({"a": [2]}), ".real_source.tmp123", tmp_path)
         assert list_sources(tmp_path) == ["real_source"]
+
+    def test_keyboard_interrupt_after_publish_restores_prior(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        local = tmp_path / "WEOOct2026all.xlsx"
+        local.write_bytes(_make_weo_xlsx())
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+        from data_pipeline.storage.metadata_db import (
+            get_source_info,
+            record_source_version as real_record_source_version,
+        )
+
+        first = fetch_imf_weo(config, local_file=local)
+        assert first.status == "success"
+        final = config.raw_dir / "imf_weo.parquet"
+        before = final.read_bytes()
+
+        local2 = _write_workbook(tmp_path / "WEOOct2026all.xlsx", {
+            "Countries": _sentinel_frame(9.0),
+            "Country Groups": _sentinel_frame(8.0),
+            "Commodity Prices": _sentinel_frame(7.0),
+        })
+        calls = {"n": 0}
+
+        def interrupting_record(*args: object, **kwargs: object) -> None:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise KeyboardInterrupt
+            real_record_source_version(*args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(
+            "data_pipeline.connectors.imf_weo.record_source_version",
+            interrupting_record,
+        )
+        with pytest.raises(KeyboardInterrupt):
+            fetch_imf_weo(config, local_file=local2)
+        # Compensation ran before re-raise: prior parquet bytes and DB
+        # row restored, no temp/backup leftovers.
+        assert final.read_bytes() == before
+        info = get_source_info(config.metadata_db, "imf")
+        assert info is not None
+        assert info["checksum_sha256"] == first.checksum_sha256
+        assert list(config.raw_dir.glob(".*.parquet")) == []
 
     def test_metadata_failure_publishes_no_parquet(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
