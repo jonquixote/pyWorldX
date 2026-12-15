@@ -358,3 +358,54 @@ Review findings F1–F11 (1 major, 6 minor, 4 nit; no blockers) were all address
 Verification after hardening: default suite **1217 passed, 1 skipped,
 20 deselected, 0 failed**; including-network gate re-run at the end of the
 hardening pass (see branch tip). Still not pushed/merged.
+
+---
+
+## 10. Second-review record (two independent subagents, approve-with-fixes ×2)
+
+Both reviewers: no blockers; all Q1–Q8 requirements pass. Fixes applied in
+the commits listed below (finding labels R1/R2 = reviewer 1 correctness /
+reviewer 2 requirements; F1–F11 in earlier commit messages refer to the
+first review round: F1 partial sheets, F2 config precedence, F3 raising
+error paths, F4 stringify fragility, F5 connection leaks, F6 missing branch
+tests, F7 weak assertions, F8 vintage regex, F9 line length, F10 annotations,
+F11 stale docs — defined here because that review was out-of-repo. The
+hardening commits bundled fix+tests; only the original two fixes (metadata,
+IMF) have red-first history, as noted by reviewer 2.)
+
+- `52f962a` — `metadata_db` accepts str paths; corrupt-DB read tests (R1-M5/M10).
+- `61b218e` — explicit URL whitespace stripped in config (R1-N2).
+- `090657c` — header-label str normalisation (R1-Major1), sentinel/reserved
+  validation, positional stringify, concat all-NA handling (R1-M6/M8).
+  *Correction in `0d2076f`: its "identical column sets" requirement was wrong
+  for the live file (`METHODOLOGY.ID` vs `METHODOLOGY`); divergent sets now
+  union with nulls, sentinel check retained.*
+- `9921c17` — atomic parquet publish: temp-write → metadata → rename,
+  prior parquet preserved on storage failure; corrupt-DB/write-failure
+  tests pin the F3 branches (R1-Major2, R2-Major1b/d).
+- `ca7b6d5` — explicit bad `local_file` is a local error (no network
+  fallthrough), unreadable-local test, fetch duration threaded (R2-Minor1,
+  R1-Minor4/N3); vintage match scoped to final URL segment with separator
+  variants + WEO-title sheet fallback (R1-Minor3, R2-Minor2/Major1a).
+- `2114721` — streamed 100 MB-capped download, http(s) scheme check,
+  userinfo stripped from logged/recorded URLs, status via `getattr`,
+  checksum always recomputed (R1-Minor9/N1/N4).
+- `0d2076f` — consistent fetch-log assertions, live test reads parquet
+  back (per-sheet counts, checksum/version vs DB) (R2-Minor3, R1-Minor10).
+
+Coverage note (R2-Major1): the four previously untested hardening branches
+(abbreviated sheet-title vintage, error-log swallow, local-read OSError,
+storage-failure return) are now pinned by named tests, listed above.
+A formal coverage percentage was **not** measured: `coverage`/`pytest-cov`
+are not installed in the pip venv and CI has no coverage step, so the
+`.coverage-thresholds.json` gate remains unenforced locally — deciding
+whether to run it in the Poetry environment or amend the thresholds is
+left as an owner follow-up (not silently lowered here).
+
+Final verification after this pass: default suite **1231 passed, 1 skipped,
+20 deselected, 0 failed** (1252 collected); including live network tests
+**1251 passed, 1 skipped, 0 failed**. Count wording fixed: 1252 collected =
+1232 selected + 20 deselected in the default run (§5's earlier formula
+conflated collected/selected). Note: IMF's portal intermittently returns
+403 under repeated fetches (observed during review) — live tests can flake
+externally; the mocked suite is unaffected. Still not pushed/merged.
