@@ -329,6 +329,13 @@ class TestIMFWEOConnectorUnit:
         assert PipelineConfig(imf_weo_url=b"  https://b.example/x  ").imf_weo_url == (
             "https://b.example/x"
         )
+        # Explicit API keys skip their env fallbacks entirely.
+        keyed = PipelineConfig(
+            fred_api_key="f", eia_api_key="e", faostat_token="t"
+        )
+        assert (keyed.fred_api_key, keyed.eia_api_key, keyed.faostat_token) == (
+            "f", "e", "t",
+        )
 
     def test_no_url_configured_is_a_clear_error_without_network(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -604,6 +611,16 @@ class TestIMFWEOConnectorUnit:
             "https://x/download.xlsx", ["Foo2026 Oct2026 WEO"]
         ) == "WEO_Oct2026"
         assert _derive_vintage("https://x/download.xlsx", ["WEOOct2026"]) == "WEO_Oct2026"
+        # WEO sheet without a date is skipped for the next sheet; a
+        # non-adjacent month falls back to the first candidate; an
+        # unparseable URL falls back to searching the raw string.
+        assert _derive_vintage(
+            "https://x/download.xlsx", ["WEO notes", "October 2026 WEO"]
+        ) == "WEO_Oct2026"
+        assert _derive_vintage(
+            "https://x/download.xlsx", ["May 2026 quarterly outlook document for the WEO"]
+        ) == "WEO_May2026"
+        assert _derive_vintage("https://[::1/WEOOct2026.xlsx", []) == "WEO_Oct2026"
 
     def test_non_excel_download_is_an_error_and_is_logged(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1155,6 +1172,128 @@ class TestIMFWEOConnectorUnit:
         result = fetch_imf_weo(config)
         assert result.status == "success"
         assert result.source_version == "WEO_Oct2026"
+
+    def test_public_url_edge_cases(self) -> None:
+        from data_pipeline.connectors.imf_weo import _public_url
+
+        assert _public_url("WEOOct2026.xlsx") == "WEOOct2026.xlsx"
+        assert _public_url("https://user:secret@[::1]:8080/x.xlsx") == (
+            "https://[::1]:8080/x.xlsx"
+        )
+
+    def test_raise_for_status_value_error_closes_response(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class _BadStatus:
+            closed = False
+
+            def raise_for_status(self) -> None:
+                raise ValueError("bad status line")
+
+            def close(self) -> None:
+                self.closed = True
+
+        fake = _BadStatus()
+        monkeypatch.setattr(
+            "data_pipeline.connectors.imf_weo.requests.get",
+            lambda url, timeout=None, stream=True: fake,
+        )
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        result = fetch_imf_weo(config)
+        assert result.status == "error"
+        assert fake.closed is True
+
+    def test_text_chunk_is_an_error_and_closes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class _TextChunkFake:
+            closed = False
+
+            def raise_for_status(self) -> None:
+                pass
+
+            def iter_content(self, chunk_size: int = 8192):
+                yield "not bytes"
+
+            def close(self) -> None:
+                self.closed = True
+
+        fake = _TextChunkFake()
+        monkeypatch.setattr(
+            "data_pipeline.connectors.imf_weo.requests.get",
+            lambda url, timeout=None, stream=True: fake,
+        )
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        result = fetch_imf_weo(config)
+        assert result.status == "error"
+        assert "text chunk" in (result.error_message or "")
+        assert fake.closed is True
+
+    def test_local_file_oversize_is_rejected(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            "data_pipeline.connectors.imf_weo.MAX_DOWNLOAD_BYTES", 10
+        )
+        local = tmp_path / "WEOOct2026all.xlsx"
+        local.write_bytes(_make_weo_xlsx())
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        result = fetch_imf_weo(config, local_file=local)
+        assert result.status == "error"
+        assert "size limit" in (result.error_message or "")
+
+    def test_link_failure_falls_back_to_copy_and_cleans_backup(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        local = tmp_path / "WEOOct2026all.xlsx"
+        local.write_bytes(_make_weo_xlsx())
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        first = fetch_imf_weo(config, local_file=local)
+        assert first.status == "success"
+
+        def failing_link(*args: object, **kwargs: object) -> None:
+            raise OSError("hardlink not permitted")
+
+        monkeypatch.setattr("data_pipeline.connectors.imf_weo.os.link", failing_link)
+        second = fetch_imf_weo(config, local_file=local)
+        assert second.status == "success"
+        leftovers = list(config.raw_dir.glob(".*.parquet"))
+        assert leftovers == []
+
+    def test_base_exception_cleans_temp_and_reraises(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        local = tmp_path / "WEOOct2026all.xlsx"
+        local.write_bytes(_make_weo_xlsx())
+        config = _imf_config(tmp_path)
+
+        def interrupting_write(df: object, tmp_source_id: str, raw_dir: Path) -> None:
+            dest = raw_dir / f"{tmp_source_id}.parquet"
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(b"partial")
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(
+            "data_pipeline.connectors.imf_weo.write_raw", interrupting_write
+        )
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        with pytest.raises(KeyboardInterrupt):
+            fetch_imf_weo(config, local_file=local)
+        assert list(config.raw_dir.glob("*.parquet")) == []
 
     def test_unknown_vintage_is_noted_in_metadata(self, tmp_path: Path) -> None:
         local = _write_workbook(tmp_path / "generic.xlsx", {

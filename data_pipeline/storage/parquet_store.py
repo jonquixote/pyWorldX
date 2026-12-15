@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pandas as pd
 import duckdb
+import pandas as pd
 
 
 def write_raw(

@@ -345,16 +345,16 @@ def _process_weo_content(
     config: PipelineConfig,
     content: bytes,
     url: str,
-    t0: float | None = None,
+    t0: float,
 ) -> FetchResult:
     source_id = "imf_weo"
-    if t0 is None:
-        t0 = time.time()
     # Always recompute: never trust a caller-supplied checksum.
     checksum = hashlib.sha256(content).hexdigest()
 
     # Parse Excel — select data sheets by name; never read the cover sheet.
-    workbook = None
+    # Start with a dummy closer so the finally below is branch-free even
+    # when ExcelFile construction itself raises.
+    workbook = io.BytesIO()
     try:
         workbook = pd.ExcelFile(io.BytesIO(content))
         sheet_names = workbook.sheet_names
@@ -444,9 +444,8 @@ def _process_weo_content(
             t0,
         )
     finally:
-        if workbook is not None:
-            with suppress(Exception):
-                workbook.close()
+        with suppress(Exception):
+            workbook.close()
 
     df["source_id"] = source_id
     df["source_variable"] = "imf_weo"
