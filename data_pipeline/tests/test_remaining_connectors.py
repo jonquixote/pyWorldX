@@ -242,8 +242,25 @@ class TestIMFWEOConnectorUnit:
         assert result.status == "success"
         assert seen["url"] == "https://example.test/env/WEOOct2026all.xlsx"
 
+    def test_config_url_precedence(self, monkeypatch) -> None:
+        # Explicit beats env; explicit ""/None disables even with env set;
+        # empty/whitespace env disables; no env keeps the config default.
+        monkeypatch.setenv("IMF_WEO_URL", "https://env.example/WEOApr2027all.xlsx")
+        explicit = PipelineConfig(imf_weo_url="https://explicit.example/x.xlsx")
+        assert explicit.imf_weo_url == "https://explicit.example/x.xlsx"
+        assert PipelineConfig(imf_weo_url="").imf_weo_url == ""
+        assert PipelineConfig(imf_weo_url=None).imf_weo_url is None
+        assert PipelineConfig().imf_weo_url == "https://env.example/WEOApr2027all.xlsx"
+        monkeypatch.setenv("IMF_WEO_URL", "")
+        assert PipelineConfig().imf_weo_url is None
+        monkeypatch.setenv("IMF_WEO_URL", "   ")
+        assert PipelineConfig().imf_weo_url is None
+        monkeypatch.delenv("IMF_WEO_URL")
+        assert str(PipelineConfig().imf_weo_url).startswith("https://data.imf.org/")
+
     def test_no_url_configured_is_a_clear_error_without_network(self, tmp_path, monkeypatch):
-        monkeypatch.delenv("IMF_WEO_URL", raising=False)
+        # Explicit "" must beat the env var (presence-based precedence).
+        monkeypatch.setenv("IMF_WEO_URL", "https://env.example/WEOApr2027all.xlsx")
 
         def fail_get(url, timeout=None):  # pragma: no cover - must not be called
             raise AssertionError("network must not be called when no URL is configured")

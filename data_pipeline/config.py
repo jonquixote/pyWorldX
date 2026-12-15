@@ -46,10 +46,14 @@ class PipelineConfig(BaseModel):
             data["eia_api_key"] = os.environ.get("EIA_API_KEY")
         if not data.get("faostat_token"):
             data["faostat_token"] = os.environ.get("FAOSTAT_TOKEN")
-        if not data.get("imf_weo_url"):
+        # Presence-based (not falsiness-based): an explicit url (incl. ""
+        # or None, which disables the download) beats the env var; an
+        # env var that is empty/whitespace disables it; no env var at
+        # all leaves the field default in place.
+        if "imf_weo_url" not in data:
             env_weo_url = os.environ.get("IMF_WEO_URL")
-            if env_weo_url:
-                data["imf_weo_url"] = env_weo_url
+            if env_weo_url is not None:
+                data["imf_weo_url"] = env_weo_url.strip() or None
         # Path overrides from env vars (for CI/testing)
         if not data.get("raw_dir"):
             env_raw = os.environ.get("DATA_PIPELINE_RAW_DIR")
