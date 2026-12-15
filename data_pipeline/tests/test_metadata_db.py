@@ -84,6 +84,22 @@ class TestOtherRecordFunctionsFreshDb:
         db.write_bytes(b"not a sqlite database")
         with pytest.raises(sqlite3.DatabaseError):
             record_fetch(db, "imf_weo", "error", error_message="x")
+        with pytest.raises(sqlite3.DatabaseError):
+            get_source_info(db, "imf")
+        with pytest.raises(sqlite3.DatabaseError):
+            list_all_sources(db)
+
+    def test_str_path_accepted(self, tmp_path: Path) -> None:
+        db = tmp_path / "metadata.db"
+        record_fetch(str(db), "imf_weo", "error", error_message="x")
+        assert get_source_info(str(db), "imf") is None
+        assert len(_rows(db, "fetch_log")) == 1
+
+    def test_bare_relative_path(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.chdir(tmp_path)
+        record_fetch(Path("meta.db"), "imf_weo", "success", records=1)
+        assert (tmp_path / "meta.db").exists()
+        assert len(_rows(tmp_path / "meta.db", "fetch_log")) == 1
 
 
 class TestInitDbCompatibility:
@@ -99,4 +115,6 @@ class TestInitDbCompatibility:
         init_db(db)
         record_fetch(db, "imf_weo", "error", error_message="x")
         record_source_version(db, "imf", "WEO_Oct2026", checksum="y")
-        assert get_source_info(db, "imf") is not None
+        info = get_source_info(db, "imf")
+        assert info is not None and info["checksum_sha256"] == "y"
+        assert len(_rows(db, "fetch_log")) == 1

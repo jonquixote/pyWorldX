@@ -55,13 +55,17 @@ _SCHEMA = """
     """
 
 
-def _connect(db_path: Path) -> sqlite3.Connection:
+def _connect(db_path: Path | str) -> sqlite3.Connection:
     """Connect to the metadata DB, creating parent dirs and tables if needed.
 
     Shared ensure-init: every public function goes through here so callers
     never have to call ``init_db`` before reading or writing (previously a
     fresh DB crashed with ``no such table: fetch_log`` on the error path).
+    Accepts ``str``/``PathLike`` as well as ``Path`` (as ``record_*`` did
+    before ensure-init). Note: ``":memory:"`` is not supported — each call
+    would get a fresh in-memory database.
     """
+    db_path = Path(db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(db_path))
     try:
