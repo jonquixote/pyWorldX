@@ -20,7 +20,10 @@ import hashlib
 import io
 import os
 import re
+import shutil
 import time
+import uuid
+from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -31,7 +34,12 @@ import requests  # type: ignore[import-untyped]
 
 from data_pipeline.config import PipelineConfig
 from data_pipeline.schema import FetchResult
-from data_pipeline.storage.metadata_db import record_fetch, record_source_version
+from data_pipeline.storage.metadata_db import (
+    delete_source_version,
+    get_source_info,
+    record_fetch,
+    record_source_version,
+)
 from data_pipeline.storage.parquet_store import write_raw
 
 # Data sheets selected by name from the entire-dataset workbook. The first
@@ -356,15 +364,35 @@ def _process_weo_content(
     records = len(df)
     vintage = _derive_vintage(url, sheet_names)
 
-    # Atomic publish: write to a temp parquet in raw_dir, record metadata,
-    # and only then rename into place. Any failure removes the temp file
-    # and leaves a previously published parquet untouched (a fetch that
-    # reports "error" must never expose new/partial data downstream).
-    tmp_source_id = f".{source_id}.tmp{os.getpid()}"
+    # Publish with compensation. Filesystem + SQLite cannot be jointly
+    # atomic (no shared transaction), so: snapshot the prior DB row,
+    # write a unique temp parquet, hardlink-backup any prior parquet,
+    # rename into place, then record metadata. On any Exception the
+    # prior parquet and DB row are restored best-effort and the temp
+    # files removed — a fetch reporting "error" exposes no new data.
+    # Residual window: a hard kill (power loss / SIGKILL) between the
+    # rename and the metadata commit can leave DB and parquet briefly
+    # describing different vintages until the next successful fetch;
+    # the parquet body itself is never partially visible to readers.
+    unique = uuid.uuid4().hex
+    tmp_source_id = f".{source_id}.tmp{unique}"
     tmp_path = config.raw_dir / f"{tmp_source_id}.parquet"
+    backup_path = config.raw_dir / f".{source_id}.bak{unique}.parquet"
     final_path = config.raw_dir / f"{source_id}.parquet"
+    published = False
+    backed_up = False
+    prior_row = None
     try:
+        prior_row = get_source_info(config.metadata_db, "imf")
         write_raw(df, tmp_source_id, config.raw_dir)
+        if final_path.exists():
+            try:
+                os.link(final_path, backup_path)
+            except OSError:
+                shutil.copy2(final_path, backup_path)
+            backed_up = True
+        os.replace(tmp_path, final_path)
+        published = True
         record_source_version(
             config.metadata_db, "imf", vintage,
             checksum=checksum, records=records,
@@ -381,14 +409,45 @@ def _process_weo_content(
             records=records, checksum=checksum,
             cache_hit=False, duration=duration,
         )
-        os.replace(tmp_path, final_path)
+        if backed_up:
+            with suppress(OSError):
+                backup_path.unlink(missing_ok=True)
     except Exception as e:
-        tmp_path.unlink(missing_ok=True)
+        with suppress(OSError):
+            tmp_path.unlink(missing_ok=True)
+        if published:
+            with suppress(OSError):
+                if backed_up:
+                    os.replace(backup_path, final_path)
+                else:
+                    final_path.unlink(missing_ok=True)
+            with suppress(Exception):
+                if prior_row is not None:
+                    record_source_version(
+                        config.metadata_db, "imf", prior_row["version"],
+                        checksum=prior_row["checksum_sha256"] or "",
+                        records=prior_row["records_fetched"] or 0,
+                        fetched_at=prior_row["fetched_at"],
+                        url=prior_row["url"],
+                        fmt=prior_row["format"] or "xlsx",
+                        notes=prior_row["notes"],
+                    )
+                else:
+                    delete_source_version(config.metadata_db, "imf")
+        elif backed_up:
+            with suppress(OSError):
+                backup_path.unlink(missing_ok=True)
         return _error_result(
             config, source_id,
             f"Could not store WEO data: {e}",
             t0,
         )
+    except BaseException:
+        with suppress(OSError):
+            tmp_path.unlink(missing_ok=True)
+        with suppress(OSError):
+            backup_path.unlink(missing_ok=True)
+        raise
 
     return FetchResult(
         source_id=source_id, status="success",

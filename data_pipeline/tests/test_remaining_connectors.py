@@ -544,6 +544,141 @@ class TestIMFWEOConnectorUnit:
         assert result.status == "error"
         assert "Could not read local WEO file" in (result.error_message or "")
 
+    def test_record_fetch_failure_restores_prior_parquet_and_db(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        local = tmp_path / "WEOOct2026all.xlsx"
+        local.write_bytes(_make_weo_xlsx())
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+        from data_pipeline.storage.metadata_db import (
+            get_source_info,
+            record_fetch as real_record_fetch,
+        )
+
+        first = fetch_imf_weo(config, local_file=local)
+        assert first.status == "success"
+        final = config.raw_dir / "imf_weo.parquet"
+        before = final.read_bytes()
+        first_info = get_source_info(config.metadata_db, "imf")
+        assert first_info is not None
+
+        # Second fetch: different data, same vintage label. record_fetch
+        # fails once (the success log), then delegates for the error log.
+        local2 = _write_workbook(tmp_path / "WEOOct2026all.xlsx", {
+            "Countries": _sentinel_frame(9.0),
+            "Country Groups": _sentinel_frame(8.0),
+            "Commodity Prices": _sentinel_frame(7.0),
+        })
+        calls = {"n": 0}
+
+        def flaky_record_fetch(*args: object, **kwargs: object) -> None:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("db locked")
+            real_record_fetch(*args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(
+            "data_pipeline.connectors.imf_weo.record_fetch", flaky_record_fetch
+        )
+        second = fetch_imf_weo(config, local_file=local2)
+        assert second.status == "error"
+        assert final.read_bytes() == before  # prior parquet restored
+        restored = get_source_info(config.metadata_db, "imf")
+        assert restored is not None
+        assert restored["checksum_sha256"] == first_info["checksum_sha256"]
+
+    def test_record_fetch_failure_without_prior_leaves_nothing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        local = tmp_path / "WEOOct2026all.xlsx"
+        local.write_bytes(_make_weo_xlsx())
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+        from data_pipeline.storage.metadata_db import (
+            get_source_info,
+            record_fetch as real_record_fetch,
+        )
+        from data_pipeline.storage.parquet_store import list_sources
+
+        calls = {"n": 0}
+
+        def flaky_record_fetch(*args: object, **kwargs: object) -> None:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("db locked")
+            real_record_fetch(*args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(
+            "data_pipeline.connectors.imf_weo.record_fetch", flaky_record_fetch
+        )
+        result = fetch_imf_weo(config, local_file=local)
+        assert result.status == "error"
+        assert not (config.raw_dir / "imf_weo.parquet").exists()
+        assert list_sources(config.raw_dir) == []
+        assert get_source_info(config.metadata_db, "imf") is None
+
+    def test_replace_failure_preserves_prior_and_db(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        local = tmp_path / "WEOOct2026all.xlsx"
+        local.write_bytes(_make_weo_xlsx())
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+        from data_pipeline.storage.metadata_db import get_source_info
+
+        first = fetch_imf_weo(config, local_file=local)
+        assert first.status == "success"
+        final = config.raw_dir / "imf_weo.parquet"
+        before = final.read_bytes()
+
+        def failing_replace(*args: object, **kwargs: object) -> None:
+            raise OSError("rename failed")
+
+        monkeypatch.setattr("data_pipeline.connectors.imf_weo.os.replace", failing_replace)
+        second = fetch_imf_weo(config, local_file=local)
+        assert second.status == "error"
+        assert final.read_bytes() == before
+        info = get_source_info(config.metadata_db, "imf")
+        assert info is not None
+        assert info["checksum_sha256"] == first.checksum_sha256
+        rows = _fetch_log_rows(config.metadata_db)
+        assert [r[1] for r in rows] == ["success", "error"]
+
+    def test_temp_path_directory_cleanup_does_not_mask_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        local = tmp_path / "WEOOct2026all.xlsx"
+        local.write_bytes(_make_weo_xlsx())
+        config = _imf_config(tmp_path)
+
+        def fake_write_raw(df: object, tmp_source_id: str, raw_dir: Path) -> None:
+            dest = raw_dir / f"{tmp_source_id}.parquet"
+            dest.mkdir(parents=True)
+            raise OSError("boom")
+
+        monkeypatch.setattr(
+            "data_pipeline.connectors.imf_weo.write_raw", fake_write_raw
+        )
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        result = fetch_imf_weo(config, local_file=local)  # must not raise
+        assert result.status == "error"
+        assert "boom" in (result.error_message or "")
+
+    def test_list_sources_excludes_dotfile_temps(self, tmp_path: Path) -> None:
+        import pandas as pd
+
+        from data_pipeline.storage.parquet_store import list_sources, write_raw
+
+        write_raw(pd.DataFrame({"a": [1]}), "real_source", tmp_path)
+        write_raw(pd.DataFrame({"a": [2]}), ".real_source.tmp123", tmp_path)
+        assert list_sources(tmp_path) == ["real_source"]
+
     def test_metadata_failure_publishes_no_parquet(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

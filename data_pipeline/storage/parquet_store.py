@@ -95,10 +95,12 @@ def read_aligned(entity: str, aligned_dir: Path) -> pd.DataFrame | None:
 
 
 def list_sources(raw_dir: Path) -> list[str]:
-    """List all source IDs in the raw store."""
+    """List all source IDs in the raw store (temp dotfiles excluded)."""
     if not raw_dir.exists():
         return []
-    return [p.stem for p in raw_dir.glob("*.parquet")]
+    return [
+        p.stem for p in raw_dir.glob("*.parquet") if not p.name.startswith(".")
+    ]
 
 
 def list_entities(aligned_dir: Path) -> list[str]:
@@ -127,6 +129,8 @@ def query_across_sources(
     # Register all Parquet files as tables
     if raw_dir.exists():
         for p in raw_dir.glob("*.parquet"):
+            if p.name.startswith("."):  # skip in-flight temp publishes
+                continue
             table_name = f"raw_{p.stem}"
             con.register(table_name, con.read_parquet(str(p)))
     if aligned_dir.exists():
