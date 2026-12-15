@@ -88,7 +88,7 @@ def fetch_gcp(
             break
 
     iso_col = None
-    for c in ["iso3", "iso3_code", "country_code", "code"]:
+    for c in ["iso_3166-1_alpha-3", "iso3", "iso3_code", "country_code", "code"]:
         if c in df.columns:
             iso_col = c
             break

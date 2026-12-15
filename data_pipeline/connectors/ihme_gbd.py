@@ -19,10 +19,10 @@ import pandas as pd
 import requests  # type: ignore[import-untyped]
 
 from data_pipeline.config import PipelineConfig
+from data_pipeline.connectors.owid import fetch_owid_indicator_points
 from data_pipeline.schema import FetchResult
 from data_pipeline.storage.metadata_db import init_db, record_fetch, record_source_version
 from data_pipeline.storage.parquet_store import write_raw
-
 
 # OWID indicators sourced from IHME/GBD data
 INDICATORS = {
@@ -49,9 +49,7 @@ def fetch_ihme_gbd(
     t0 = time.time()
 
     try:
-        r = requests.get(url, timeout=60)
-        r.raise_for_status()
-        data = r.json()
+        records = fetch_owid_indicator_points(indicator_id)
     except (requests.RequestException, ValueError) as e:
         duration = time.time() - t0
         record_fetch(
@@ -63,28 +61,11 @@ def fetch_ihme_gbd(
             error_message=str(e), cache_hit=False,
         )
 
-    # Parse OWID data format: {values, years, entities}
-    values = data.get("values", [])
-    years = data.get("years", [])
-    entities = data.get("entities", [])
-
-    if not values or not years or not entities:
+    if not records:
         return FetchResult(
             source_id=source_id, status="skipped",
             error_message="No data in OWID response.",
         )
-
-    # Build DataFrame
-    records = []
-    for i, val in enumerate(values):
-        year_idx = i % len(years)
-        entity_idx = i // len(years)
-        if entity_idx < len(entities):
-            records.append({
-                "entity": entities[entity_idx],
-                "year": years[year_idx],
-                "value": val,
-            })
 
     df = pd.DataFrame(records)
     df["source_id"] = source_id

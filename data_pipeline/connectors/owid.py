@@ -25,7 +25,6 @@ from data_pipeline.schema import FetchResult
 from data_pipeline.storage.metadata_db import init_db, record_fetch, record_source_version
 from data_pipeline.storage.parquet_store import write_raw
 
-
 SEARCH_URL = "https://search.owid.io/indicators"
 
 # Key search terms for pyWorldX — with entity names
@@ -64,6 +63,59 @@ def _download_owid_parquet(parquet_url: str) -> pd.DataFrame:
     # Parse parquet
     df = pd.read_parquet(io.BytesIO(r.content))
     return df
+
+
+def _owid_entity_names(indicator_id: int) -> dict[int, str]:
+    """Best-effort entity id -> name map from OWID indicator metadata.
+
+    Returns {} on any failure (network, HTTP, malformed JSON): entity
+    labels then fall back to str(id) rather than failing the fetch.
+    """
+    try:
+        r = requests.get(
+            "https://api.ourworldindata.org/v1/indicators/"
+            f"{indicator_id}.metadata.json",
+            timeout=60,
+        )
+        r.raise_for_status()
+        dims = r.json().get("dimensions") or {}
+        values = (dims.get("entities") or {}).get("values") or []
+        names: dict[int, str] = {}
+        for entry in values:
+            entry_id = entry.get("id") if isinstance(entry, dict) else None
+            if isinstance(entry_id, int) and not isinstance(entry_id, bool):
+                names[entry_id] = str(entry.get("name") or entry_id)
+        return names
+    except Exception:
+        return {}
+
+
+def fetch_owid_indicator_points(indicator_id: int) -> list[dict[str, Any]]:
+    """Fetch one OWID indicator as parallel-array point records.
+
+    Real OWID payloads are parallel arrays (values/years/entities of equal
+    length; entities are int IDs, years repeat per entity). Returns
+    ``[{"entity": name, "year": y, "value": v}]`` with entity labels always
+    strings (metadata name when known, else str(id)).
+    """
+    r = requests.get(
+        f"https://api.ourworldindata.org/v1/indicators/{indicator_id}.data.json",
+        timeout=60,
+    )
+    r.raise_for_status()
+    data = r.json()
+    values = data.get("values") or []
+    years = data.get("years") or []
+    entities = data.get("entities") or []
+    if not values or not years or not entities:
+        return []
+    names = _owid_entity_names(indicator_id)
+    points: list[dict[str, Any]] = []
+    for val, year, ent in zip(values, years, entities):
+        is_int_id = isinstance(ent, int) and not isinstance(ent, bool)
+        label = names.get(ent, str(ent)) if is_int_id else str(ent)
+        points.append({"entity": label, "year": year, "value": val})
+    return points
 
 
 def fetch_owid_search(
@@ -266,9 +318,7 @@ def fetch_owid_indicator(
     t0 = time.time()
 
     try:
-        r = requests.get(url, timeout=60)
-        r.raise_for_status()
-        data = r.json()
+        records = fetch_owid_indicator_points(indicator_id)
     except (requests.RequestException, ValueError) as e:
         duration = time.time() - t0
         record_fetch(
@@ -280,28 +330,11 @@ def fetch_owid_indicator(
             error_message=str(e), cache_hit=False,
         )
 
-    # Parse OWID data format: {values, years, entities}
-    values = data.get("values", [])
-    years = data.get("years", [])
-    entities = data.get("entities", [])
-
-    if not values or not years or not entities:
+    if not records:
         return FetchResult(
             source_id=source_id, status="skipped",
             error_message="No data in OWID response.",
         )
-
-    # Build DataFrame
-    records = []
-    for i, val in enumerate(values):
-        year_idx = i % len(years)
-        entity_idx = i // len(years)
-        if entity_idx < len(entities):
-            records.append({
-                "entity": entities[entity_idx],
-                "year": years[year_idx],
-                "value": val,
-            })
 
     df = pd.DataFrame(records)
     df["source_id"] = source_id

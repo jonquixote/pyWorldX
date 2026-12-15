@@ -53,7 +53,7 @@ class TestConnectorFunctions:
     
     def test_ceds_connector(self):
         """CEDS connector should be callable."""
-        from data_pipeline.connectors.ceds import fetch_ceds_pollutant, fetch_all
+        from data_pipeline.connectors.ceds import fetch_all, fetch_ceds_pollutant
         assert callable(fetch_ceds_pollutant)
         assert callable(fetch_all)
     
@@ -242,9 +242,17 @@ class TestConnectorDataFlow:
     
     def test_fred_data_written_and_readable(self):
         """FRED data should be writeable and readable."""
+        import os
+
+        if not os.environ.get("FRED_API_KEY"):
+            pytest.skip(
+                "FRED_API_KEY not set; live FRED test would be vacuous "
+                "(set the secret to exercise it, e.g. in the scheduled "
+                "network workflow)"
+            )
         with tempfile.TemporaryDirectory() as tmpdir:
             config = make_config(tmpdir)
-            
+
             from data_pipeline.connectors.fred import fetch_all
             results = fetch_all(config)
             

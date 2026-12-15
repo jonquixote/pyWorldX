@@ -24,13 +24,39 @@ from data_pipeline.storage.cache import fetch_with_cache
 from data_pipeline.storage.metadata_db import init_db, record_fetch, record_source_version
 from data_pipeline.storage.parquet_store import write_raw
 
-
 # EDGAR GHG 2025 download URLs
 URLS = {
     "co2": "https://jeodpp.jrc.ec.europa.eu/ftp/jrc-opendata/EDGAR/datasets/EDGAR_2025_GHG/IEA_EDGAR_CO2_1970_2024.zip",
     "ch4": "https://jeodpp.jrc.ec.europa.eu/ftp/jrc-opendata/EDGAR/datasets/EDGAR_2025_GHG/EDGAR_CH4_1970_2024.zip",
     "n2o": "https://jeodpp.jrc.ec.europa.eu/ftp/jrc-opendata/EDGAR/datasets/EDGAR_2025_GHG/EDGAR_N2O_1970_2024.zip",
 }
+
+
+def _read_edgar_excel(content: bytes) -> pd.DataFrame:
+    """Read the data sheet from an EDGAR workbook.
+
+    Real EDGAR workbooks open with a citations sheet and keep their data
+    headers ~10 rows down (e.g. ``TOTALS BY COUNTRY`` at row index 9).
+    Detect the header row by looking for country/name cells, preferring
+    sheets whose name mentions TOTALS; never read the first sheet blindly.
+    """
+    with pd.ExcelFile(io.BytesIO(content)) as workbook:
+        sheets = sorted(
+            workbook.sheet_names,
+            key=lambda s: (0 if "totals" in s.lower() else 1, s),
+        )
+        # Pass 1 requires BOTH marker cells (a lone preamble "Name" cell
+        # must not hijack detection); pass 2 falls back to country_code_a3.
+        for markers in ({"country_code_a3", "name"}, {"country_code_a3"}):
+            for sheet in sheets:
+                probe = pd.read_excel(workbook, sheet_name=sheet, header=None, nrows=20)
+                for idx, row in probe.iterrows():
+                    cells = [str(v).strip().lower() for v in row.tolist() if pd.notna(v)]
+                    if markers <= set(cells):
+                        return pd.read_excel(workbook, sheet_name=sheet, header=idx)
+        raise ValueError(
+            f"No EDGAR data sheet/header found in sheets {workbook.sheet_names}"
+        )
 
 
 def fetch_edgar(
@@ -76,18 +102,35 @@ def fetch_edgar(
             
             if excel_files:
                 with zf.open(excel_files[0]) as excel_file:
-                    df = pd.read_excel(io.BytesIO(excel_file.read()))
+                    df = _read_edgar_excel(excel_file.read())
             elif csv_files:
                 with zf.open(csv_files[0]) as csv_file:
                     df = pd.read_csv(csv_file)
             else:
+                # Best-effort logging: never mask the parse error (cf.
+                # imf_weo._error_result) if the DB is corrupt/unwritable.
+                try:
+                    record_fetch(
+                        config.metadata_db, source_id, "error",
+                        error_message="No Excel or CSV files in EDGAR ZIP.",
+                        duration=time.time() - t0,
+                    )
+                except Exception:
+                    pass
                 return FetchResult(
                     source_id=source_id, status="error",
                     error_message="No Excel or CSV files in EDGAR ZIP.",
                 )
 
-    except (zipfile.BadZipFile, Exception) as e:
-        duration = time.time() - t0
+    except Exception as e:
+        try:
+            record_fetch(
+                config.metadata_db, source_id, "error",
+                error_message=f"Could not parse EDGAR ZIP: {e}",
+                duration=time.time() - t0,
+            )
+        except Exception:
+            pass
         return FetchResult(
             source_id=source_id, status="error",
             error_message=f"Could not parse EDGAR ZIP: {e}",

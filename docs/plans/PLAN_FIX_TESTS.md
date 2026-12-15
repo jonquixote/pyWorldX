@@ -286,6 +286,9 @@ CLI `-m network` overrides addopts (20 selected); CI's duplicate CLI
 
 ## 7. Follow-up work (out of scope for this branch, per Q5/Q6)
 
+> Superseded by §14: the counterparts and scheduled job listed here were
+> implemented in the follow-up branch; this section is the original list.
+
 Mocked offline counterparts + periodic live runs for the other 19 `@pytest.mark.network`
 tests (IMF WEO is the only connector dual-covered by mocked unit tests here):
 
@@ -475,3 +478,89 @@ rate-limiting after repeated fetches; the connector's error path behaved
 correctly). The same live test passed in the earlier 1251-passed
 including-network run and at `0d2076f`. Push/PR remains auth-blocked in
 the agent environment (see §11); thresholds file unchanged.
+
+---
+
+## 13. Follow-up sequence on `agent/coverage-network-followups`
+
+PR #5 merged (merge commit `0664246`); this section records the follow-up
+work delegated afterwards ("start from the top, take everything you can
+do"), with a reviewer subagent after each big task.
+
+### Task 1 — coverage gate measured and made enforceable
+
+Repo-wide measurement (offline default suite, Python 3.14 venv,
+`source = pyworldx` per `.coveragerc`, 4761 statements):
+
+| Metric | Measured | Previous threshold | Ratchet floor adopted |
+|---|---:|---:|---:|
+| Lines | 91.72% (4367/4761) | 100 | 90 |
+| Branches | 79.26% (894/1128) | 100 | 78 |
+| Functions (executed) | 86.63% (350/404) | 100 | 85 |
+| Statements | 91.72% | 100 | 90 |
+| Combined (coverage.py) | 89.34% | — (CI fail-under 88) | 88 |
+
+The flat 100% thresholds were unenforceable fiction: no CI coverage step
+existed, `coverage`/`pytest-cov` were not dependencies, and measured
+pyworldx coverage is ~92% lines with pre-existing gaps (e.g.
+`validation/sector_tests.py` 50.85% lines, several 0% stub modules).
+Rather than silently leaving a "blocking" gate that cannot pass, the
+thresholds are now ratchet floors at the measured baseline (minus a
+small margin for environment variance), enforced by the new
+`.github/workflows/coverage.yml` job (PR + manual; py3.12, pipeline
+extras, branch coverage, XML artifact, `--fail-under=88` combined).
+Raise the floors as coverage improves. Touched `data_pipeline` modules
+remain at 100% lines+branches (§12). Threshold changes are confined to
+`.coverage-thresholds.json` + the new workflow; no dependency pins were
+added (`coverage` is installed ad-hoc in CI only, as in the local venv).
+
+Reviewer corrections applied to this task: `coverage` must be installed
+into the Poetry venv in CI (`poetry run pip install`, since Poetry venvs
+are isolated — a system-pip install is invisible to `poetry run` and the
+job would never measure); per-metric floors are enforced by
+`scripts/check_coverage.py` (parses `coverage json`, checks lines,
+statements, branches, functions and combined against
+`.coverage-thresholds.json`) wired as the workflow gate, replacing the
+combined-only `--fail-under`. The functions metric counts named
+functions (excluding the `''` module pseudo-function) with non-empty
+`executed_lines`, methods and zero-statement defs included in the
+denominator. `CLAUDE.md`'s stale flat-100% claim now points at the
+ratchet floors. The workflow also runs on push to `main`, always
+uploads its XML/summary diagnostics, and a py3.12 dispatch run should
+confirm the numbers in the CI environment (margin to each floor is
+~1.3–1.7 points). Making the coverage job a *required* status check
+(branch protection) remains an owner repo-settings step; the threshold
+amendment itself was made under the delegated follow-up instruction
+and should be confirmed on the PR.
+
+## 14. Offline counterparts for the 19 live tests + scheduled network tripwire
+
+Task 2 (`fb5abfe`, `7c06b61`, `389b43b`): new
+`data_pipeline/tests/test_connectors_offline.py` (27 tests) gives every
+live `@pytest.mark.network` test an offline counterpart (20 total incl.
+the pre-existing IMF unit tests). The first reviewer pass found several
+fakes used fictional shapes that hid real production bugs; fakes now use
+verified real shapes (checked against the live endpoints) and production
+was fixed to match:
+
+- IHME/HMD: parallel OWID arrays + entity-ID→name mapping via
+  `.metadata.json` (was grid arithmetic mapping everything to entity 0).
+- EDGAR: real multi-sheet workbook detection (TOTALS BY COUNTRY,
+  header row 9) instead of first-sheet citation ingestion; empty/bad
+  zip paths now log fetch errors.
+- GCP: real `ISO 3166-1 alpha-3` header candidate (was all `UNK`).
+- Comtrade: real `{data: [...]}` envelope (was always `skipped`).
+- FRED: duplicate second request removed (test pins one call + params);
+  per-series `fetch_all` pinned for FRED and World Bank.
+- Gapminder/UNIDO: `year` coerced numeric after rename.
+
+Task 3 (this commit): `.github/workflows/network-tests.yml` runs the
+live suite weekly (Mon 06:00 UTC) and on manual dispatch — a tripwire
+for external URL/API rot (next WEO re-pin ~April 2027), not a PR gate.
+Local verification: `pytest -m network` = **20 passed** (IMF 403
+cooldown had cleared). Default suite after both tasks: **1295 passed,
+1 skipped, 20 deselected**. Remaining follow-ups from §7 are now only
+the WEO re-pin itself (config/env, at release time) and the coverage
+required-check/branch-protection settings noted in §13.
+
+---

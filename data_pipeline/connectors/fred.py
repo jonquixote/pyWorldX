@@ -97,12 +97,6 @@ def fetch_fred_series(
             error_message=str(e), cache_hit=False,
         )
 
-    # Parse JSON (need to inject API key for actual request)
-    params["file_type"] = "json"
-    r = requests.get(BASE_URL, params=params, timeout=config.request_timeout_seconds)
-    r.raise_for_status()
-    data = r.json()
-
     df = pd.DataFrame(data.get("observations", []))
     if df.empty:
         return FetchResult(

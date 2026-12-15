@@ -1,0 +1,660 @@
+"""Offline (mocked-network) tests for connectors with live network tests.
+
+Counterparts to the 20 ``@pytest.mark.network`` tests (19 new here plus the
+pre-existing IMF WEO unit tests in test_remaining_connectors.py) in
+test_connectors.py, test_edgar.py, test_ihme_hmd_gapminder.py, test_owid.py
+and test_remaining_connectors*.py: the live versions stay network-marked,
+these run by default with fakes at the requests / fetch_with_cache boundary
+asserting parsed records, raw-parquet read-back, and error logging on a
+fresh metadata DB (no explicit init_db, per the ensure-init contract).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import sqlite3
+import zipfile
+from pathlib import Path
+from typing import ClassVar
+
+import pandas as pd
+import pytest
+import requests
+
+from data_pipeline.config import PipelineConfig
+from data_pipeline.storage.parquet_store import read_raw
+
+
+def _config(tmp_path: Path, **kwargs: object) -> PipelineConfig:
+    return PipelineConfig(
+        raw_dir=tmp_path / "raw",
+        aligned_dir=tmp_path / "aligned",
+        cache_dir=tmp_path / "cache",
+        metadata_db=tmp_path / "metadata.db",
+        **kwargs,  # type: ignore[arg-type]
+    )
+
+
+def _fetch_rows(db_path: Path) -> list[tuple]:
+    conn = sqlite3.connect(str(db_path))
+    try:
+        return conn.execute(
+            "SELECT source_id, status, error_message FROM fetch_log ORDER BY id"
+        ).fetchall()
+    finally:
+        conn.close()
+
+
+class _FakeResponse:
+    def __init__(self, json_data: object = None, content: bytes = b"") -> None:
+        self._json_data = json_data
+        self.content = content
+
+    def raise_for_status(self) -> None:
+        pass
+
+    def json(self) -> object:
+        return self._json_data
+
+    def close(self) -> None:
+        pass
+
+
+def _fake_cache(monkeypatch: pytest.MonkeyPatch, module: str, content: bytes) -> None:
+    def fake(url: object = None, **kwargs: object) -> tuple[bytes, str, bool]:
+        return content, hashlib.sha256(content).hexdigest(), False
+
+    monkeypatch.setattr(f"data_pipeline.connectors.{module}.fetch_with_cache", fake)
+
+
+def _wb_payload(records: list[dict]) -> bytes:
+    return json.dumps([{"page": 1, "pages": 1, "name": "test-indicator"}, records]).encode()
+
+
+class TestWorldBankOffline:
+    def test_fetch_indicator_success(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        _fake_cache(monkeypatch, "world_bank", _wb_payload([
+            {"countryiso3code": "USA", "date": "2020", "value": "100"},
+            {"countryiso3code": "USA", "date": "2021", "value": None},
+            {"countryiso3code": "USA", "date": "2022", "value": "300"},
+        ]))
+        from data_pipeline.connectors.world_bank import fetch_indicator
+
+        result = fetch_indicator("SP.POP.TOTL", _config(tmp_path))
+        assert result.status == "success"
+        assert result.records_fetched == 2  # null-value row dropped
+        df = read_raw("world_bank_SP.POP.TOTL", tmp_path / "raw")
+        assert df is not None and len(df) == 2
+        assert set(df["date"]) == {2020, 2022}
+        assert set(df["value"]) == {100, 300}
+
+    def test_fetch_all_success(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        _fake_cache(monkeypatch, "world_bank", _wb_payload([
+            {"countryiso3code": "USA", "date": "2020", "value": "100"},
+        ]))
+        from data_pipeline.connectors.world_bank import INDICATORS, fetch_all
+
+        results = fetch_all(_config(tmp_path))
+        assert len(results) == len(INDICATORS)
+        assert all(r.status == "success" for r in results)
+        assert {r.source_id for r in results} == {
+            f"world_bank_{code}" for code in INDICATORS.values()
+        }
+
+    def test_fetch_indicator_error_is_logged(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def failing(url: object = None, **kwargs: object) -> tuple[bytes, str, bool]:
+            raise requests.ConnectionError("down")
+
+        monkeypatch.setattr(
+            "data_pipeline.connectors.world_bank.fetch_with_cache", failing
+        )
+        from data_pipeline.connectors.world_bank import fetch_indicator
+
+        config = _config(tmp_path)
+        result = fetch_indicator("SP.POP.TOTL", config)
+        assert result.status == "error"
+        rows = _fetch_rows(config.metadata_db)
+        assert len(rows) == 1 and rows[0][1] == "error"
+
+
+class TestNoaaOffline:
+    def test_annual_success(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        text = "# comment\n2020 414.2 0.1\n2021 416.5 0.1\nbad 1 2\n"
+        _fake_cache(monkeypatch, "noaa", text.encode())
+        from data_pipeline.connectors.noaa import fetch_noaa_co2
+
+        result = fetch_noaa_co2(_config(tmp_path))
+        assert result.status == "success"
+        assert result.records_fetched == 2
+        df = read_raw("noaa_co2_annual", tmp_path / "raw")
+        assert df is not None and set(df["year"]) == {2020, 2021}
+        assert set(df["co2_ppm"]) == {414.2, 416.5}
+
+
+class TestGcpOffline:
+    # Real GCB flat-file header (verified against Zenodo record 14106218).
+    CSV = (
+        '"Country","ISO 3166-1 alpha-3","UN M49","Year","Total"\n'
+        '"United States","USA",840,2020,5000\n'
+        '"China","CHN",156,2020,10000\n'
+    )
+
+    def test_success_and_country_filter(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _fake_cache(monkeypatch, "gcp", self.CSV.encode())
+        from data_pipeline.connectors.gcp import fetch_gcp
+
+        config = _config(tmp_path)
+        result = fetch_gcp(config)
+        assert result.status == "success" and result.records_fetched == 2
+        unfiltered = read_raw("gcp_fossil_co2", tmp_path / "raw")
+        assert unfiltered is not None
+        assert set(unfiltered["country_code"]) == {"USA", "CHN"}  # not UNK
+
+        filtered = fetch_gcp(config, country="USA")
+        assert filtered.status == "success" and filtered.records_fetched == 1
+        df = read_raw("gcp_fossil_co2", tmp_path / "raw")
+        assert df is not None and df["country_code"].tolist() == ["USA"]
+
+    def test_unexpected_columns_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _fake_cache(monkeypatch, "gcp", b"foo,bar\n1,2\n")
+        from data_pipeline.connectors.gcp import fetch_gcp
+
+        config = _config(tmp_path)
+        result = fetch_gcp(config)
+        assert result.status == "error"
+        assert "expected columns" in (result.error_message or "")
+
+
+class TestFredOffline:
+    PAYLOAD: ClassVar[dict] = {"observations": [
+        {"date": "2020-01-01", "value": "100.5"},
+        {"date": "2021-01-01", "value": "200.5"},
+        {"date": "2022-01-01", "value": "."},
+    ]}
+
+    def test_success(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        calls: list[dict] = []
+
+        def fake_get(url: str, params: dict | None = None, timeout: object = None) -> _FakeResponse:
+            calls.append(params or {})
+            return _FakeResponse(self.PAYLOAD)
+
+        monkeypatch.setattr("data_pipeline.connectors.fred.requests.get", fake_get)
+        from data_pipeline.connectors.fred import fetch_fred_series
+
+        config = _config(tmp_path, fred_api_key="test-key")
+        result = fetch_fred_series(config, series_key="gdp_deflator")
+        assert result.status == "success"
+        assert result.records_fetched == 2  # "." observation coerced away
+        assert len(calls) == 1  # exactly one request (no duplicate fetch)
+        assert calls[0]["series_id"] == "GDPDEF"
+        assert calls[0]["api_key"] == "test-key"
+        df = read_raw("fred_GDPDEF", tmp_path / "raw")
+        assert df is not None and set(df["year"]) == {2020, 2021}
+        assert set(df["value"]) == {100.5, 200.5}
+
+    def test_missing_api_key_no_network(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("FRED_API_KEY", raising=False)
+
+        def fail_get(url: object, **kwargs: object) -> None:
+            raise AssertionError("network must not be called without a key")
+
+        monkeypatch.setattr("data_pipeline.connectors.fred.requests.get", fail_get)
+        from data_pipeline.connectors.fred import fetch_fred_series
+
+        result = fetch_fred_series(_config(tmp_path), series_key="cpi")
+        assert result.status == "error"
+        assert "FRED_API_KEY" in (result.error_message or "")
+
+    def test_fetch_all_success(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        seen_series: list[str] = []
+
+        def fake_get(url: str, params: dict | None = None, timeout: object = None) -> _FakeResponse:
+            seen_series.append((params or {})["series_id"])
+            return _FakeResponse(self.PAYLOAD)
+
+        monkeypatch.setattr("data_pipeline.connectors.fred.requests.get", fake_get)
+        from data_pipeline.connectors.fred import SERIES, fetch_all
+
+        results = fetch_all(_config(tmp_path, fred_api_key="test-key"))
+        assert len(results) == len(SERIES)
+        assert all(r.status == "success" for r in results)
+        assert seen_series == list(SERIES.values())  # one call per series
+
+
+class TestEdgarOffline:
+    def _zip_xlsx_real_layout(self) -> bytes:
+        # Mimics the real EDGAR workbook: citations sheet first, data
+        # sheet ("TOTALS BY COUNTRY") with preamble rows, header at row 9.
+        xlsx_buf = io.BytesIO()
+        cols = [
+            "IPCC_annex", "C_group_IM24_sh", "Country_code_A3",
+            "Name", "Substance", "Y_2020",
+        ]
+        rows: list[list] = [[None] * len(cols) for _ in range(9)]
+        rows[0] = [
+            "Content:", "Emissions by country and main source category",
+            None, None, None, None,
+        ]
+        rows[2][0] = "Name"  # preamble cell must not hijack header detection
+        rows.append(cols)
+        rows.append(["Non-Annex_I", "Rest Central America", "ABW", "Aruba", "CO2", 25.0])
+        rows.append(["Non-Annex_I", "India +", "AFG", "Afghanistan", "CO2", 1732.0])
+        with pd.ExcelWriter(xlsx_buf, engine="openpyxl") as writer:
+            pd.DataFrame({"Conditions": ["© European Union 2025 ..."]}).to_excel(
+                writer, sheet_name="Citations and references", index=False
+            )
+            pd.DataFrame(rows).to_excel(
+                writer, sheet_name="TOTALS BY COUNTRY", index=False, header=False
+            )
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("IEA_EDGAR_CO2_1970_2024.xlsx", xlsx_buf.getvalue())
+            zf.writestr("_readme.html", "<html>readme</html>")
+        return buf.getvalue()
+
+    def test_co2_success_from_real_layout_xlsx(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _fake_cache(monkeypatch, "edgar", self._zip_xlsx_real_layout())
+        from data_pipeline.connectors.edgar import fetch_edgar
+
+        result = fetch_edgar(_config(tmp_path), gas="co2")
+        assert result.status == "success"
+        assert result.records_fetched == 2
+        df = read_raw("edgar_co2", tmp_path / "raw")
+        assert df is not None and set(df["name"]) == {"Aruba", "Afghanistan"}
+        assert "© European Union" not in str(df.to_numpy().tolist())
+
+    def test_empty_zip_is_logged_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("_readme.html", "<html>readme</html>")
+        _fake_cache(monkeypatch, "edgar", buf.getvalue())
+        from data_pipeline.connectors.edgar import fetch_edgar
+
+        config = _config(tmp_path)
+        result = fetch_edgar(config, gas="co2")
+        assert result.status == "error"
+        assert "No Excel or CSV" in (result.error_message or "")
+        rows = _fetch_rows(config.metadata_db)
+        assert len(rows) == 1 and rows[0][1] == "error"
+
+    def test_unknown_gas_no_network(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def fail_cache(**kwargs: object) -> tuple[bytes, str, bool]:
+            raise AssertionError("cache/network must not be called")
+
+        monkeypatch.setattr("data_pipeline.connectors.edgar.fetch_with_cache", fail_cache)
+        from data_pipeline.connectors.edgar import fetch_edgar
+
+        result = fetch_edgar(_config(tmp_path), gas="unknown")
+        assert result.status == "error"
+        assert "Unknown gas" in (result.error_message or "")
+
+    def test_bad_zip_with_corrupt_db_still_returns_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _fake_cache(monkeypatch, "edgar", b"not a zip")
+        corrupt = tmp_path / "corrupt.db"
+        corrupt.write_bytes(b"not a database")
+        config = PipelineConfig(
+            raw_dir=tmp_path / "raw",
+            aligned_dir=tmp_path / "aligned",
+            cache_dir=tmp_path / "cache",
+            metadata_db=corrupt,
+            imf_weo_url="https://example.test/x.xlsx",
+        )
+        from data_pipeline.connectors.edgar import fetch_edgar
+
+        result = fetch_edgar(config, gas="co2")  # must not raise DatabaseError
+        assert result.status == "error"
+        assert "Could not parse" in (result.error_message or "")
+
+    def test_bad_zip_is_error(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        _fake_cache(monkeypatch, "edgar", b"not a zip")
+        from data_pipeline.connectors.edgar import fetch_edgar
+
+        config = _config(tmp_path)
+        result = fetch_edgar(config, gas="co2")
+        assert result.status == "error"
+        assert "Could not parse" in (result.error_message or "")
+        rows = _fetch_rows(config.metadata_db)
+        assert len(rows) == 1 and rows[0][1] == "error"
+
+
+def _owid_indicator_payload() -> dict:
+    # Real shape (verified against api.ourworldindata.org): parallel
+    # arrays of equal length; entities are int IDs repeated per year.
+    return {
+        "values": [1.0, 2.0, 3.0, 4.0],
+        "years": [2020, 2021, 2020, 2021],
+        "entities": [28, 28, 211, 211],
+    }
+
+
+def _owid_fake_get(url: str, timeout: object = None) -> _FakeResponse:
+    if url.endswith(".metadata.json"):
+        return _FakeResponse({"dimensions": {"entities": {"values": [
+            {"id": 28, "name": "Bangladesh", "code": "BGD"},
+            {"id": 211, "name": "Maldives", "code": "MDV"},
+        ]}}})
+    return _FakeResponse(_owid_indicator_payload())
+
+
+class TestIhmeHmdOffline:
+    def test_ihme_success_maps_entities_years(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            "data_pipeline.connectors.ihme_gbd.requests.get", _owid_fake_get
+        )
+        from data_pipeline.connectors.ihme_gbd import fetch_ihme_gbd
+
+        result = fetch_ihme_gbd(_config(tmp_path), indicator="dalys")
+        assert result.status == "success"
+        assert result.records_fetched == 4
+        df = read_raw("ihme_gbd_dalys", tmp_path / "raw")
+        assert df is not None
+        pairs = {(r.entity, r.year, r.value) for r in df.itertuples()}
+        assert pairs == {
+            ("Bangladesh", 2020, 1.0), ("Bangladesh", 2021, 2.0),
+            ("Maldives", 2020, 3.0), ("Maldives", 2021, 4.0),
+        }
+
+    def test_ihme_unknown_entity_ids_fall_back_to_str(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def fake_get(url: str, timeout: object = None) -> _FakeResponse:
+            if url.endswith(".metadata.json"):
+                return _FakeResponse({"dimensions": {"entities": {"values": [
+                    {"id": 28, "name": "Bangladesh", "code": "BGD"},
+                ]}}})
+            return _FakeResponse({
+                "values": [1.0, 2.0], "years": [2020, 2020], "entities": [28, 999],
+            })
+
+        monkeypatch.setattr("data_pipeline.connectors.ihme_gbd.requests.get", fake_get)
+        from data_pipeline.connectors.ihme_gbd import fetch_ihme_gbd
+
+        result = fetch_ihme_gbd(_config(tmp_path), indicator="dalys")
+        assert result.status == "success"  # mixed str/int labels must not crash write
+        df = read_raw("ihme_gbd_dalys", tmp_path / "raw")
+        assert df is not None and set(df["entity"]) == {"Bangladesh", "999"}
+
+    def test_ihme_bad_metadata_degrades_to_ids(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class _Meta404(_FakeResponse):
+            def raise_for_status(self) -> None:
+                raise requests.HTTPError("404", response=None)
+
+        def fake_get(url: str, timeout: object = None) -> _FakeResponse:
+            if url.endswith(".metadata.json"):
+                return _Meta404()
+            return _FakeResponse(_owid_indicator_payload())
+
+        monkeypatch.setattr("data_pipeline.connectors.ihme_gbd.requests.get", fake_get)
+        from data_pipeline.connectors.ihme_gbd import fetch_ihme_gbd
+
+        result = fetch_ihme_gbd(_config(tmp_path), indicator="dalys")
+        assert result.status == "success"
+        assert result.records_fetched == 4
+        df = read_raw("ihme_gbd_dalys", tmp_path / "raw")
+        assert df is not None and set(df["entity"]) == {"28", "211"}
+
+    def test_ihme_unknown_indicator_no_network(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def fail_get(url: object, **kwargs: object) -> None:
+            raise AssertionError("network must not be called")
+
+        monkeypatch.setattr("data_pipeline.connectors.ihme_gbd.requests.get", fail_get)
+        from data_pipeline.connectors.ihme_gbd import fetch_ihme_gbd
+
+        result = fetch_ihme_gbd(_config(tmp_path), indicator="unknown")
+        assert result.status == "error"
+
+    def test_hmd_success(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(
+            "data_pipeline.connectors.hmd.requests.get", _owid_fake_get
+        )
+        from data_pipeline.connectors.hmd import fetch_hmd
+
+        result = fetch_hmd(_config(tmp_path), indicator="life_expectancy")
+        assert result.status == "success"
+        assert result.records_fetched == 4
+        df = read_raw("hmd_life_expectancy", tmp_path / "raw")
+        assert df is not None
+        assert set(df["entity"]) == {"Bangladesh", "Maldives"}
+        assert set(df["value"]) == {1.0, 2.0, 3.0, 4.0}
+
+
+class TestGapminderUnidoOffline:
+    def _wb_records(self) -> list:
+        return [{"page": 1, "name": "x"}, [
+            {"countryiso3code": "USA", "date": "2020", "value": "331"},
+            {"countryiso3code": "USA", "date": "2021", "value": "332"},
+        ]]
+
+    def test_gapminder_success(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            "data_pipeline.connectors.gapminder.requests.get",
+            lambda url, params=None, timeout=None: _FakeResponse(self._wb_records()),
+        )
+        from data_pipeline.connectors.gapminder import fetch_gapminder
+
+        result = fetch_gapminder(_config(tmp_path), indicator="population")
+        assert result.status == "success"
+        assert result.records_fetched == 2
+        df = read_raw("gapminder_population", tmp_path / "raw")
+        assert df is not None and set(df["year"]) == {2020, 2021}
+        assert set(df["country_code"]) == {"USA"}
+
+    def test_unido_success_extracts_indicator_name(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        payload = [{"page": 1, "name": "x"}, [{
+            "countryiso3code": "DEU", "date": "2020", "value": "700",
+            "indicator": {"id": "NV.IND.MANF.KD", "value": "Manufacturing"},
+        }]]
+        monkeypatch.setattr(
+            "data_pipeline.connectors.unido.requests.get",
+            lambda url, params=None, timeout=None: _FakeResponse(payload),
+        )
+        from data_pipeline.connectors.unido import fetch_unido
+
+        result = fetch_unido(
+            _config(tmp_path), indicator="manufacturing_value_added"
+        )
+        assert result.status == "success"
+        assert result.records_fetched == 1
+        df = read_raw("unido_manufacturing_value_added", tmp_path / "raw")
+        assert df is not None and df["indicator_name"].iloc[0] == "Manufacturing"
+
+
+class TestOwidOffline:
+    RESULTS: ClassVar[list] = [
+        {"title": "Primary energy", "indicator_id": 11,
+         "metadata": {"parquet_url": "https://example.test/data.parquet",
+                      "column": "primary_energy"}},
+        {"title": "Other", "indicator_id": 12, "metadata": {}},
+        {"title": "Third", "indicator_id": 13, "metadata": {}},
+    ]
+
+    def test_search_returns_results_and_limit(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen: dict[str, object] = {}
+
+        def fake_get(url: str, params: dict | None = None, timeout: object = None) -> _FakeResponse:
+            seen["params"] = params
+            return _FakeResponse({"results": self.RESULTS})
+
+        monkeypatch.setattr("data_pipeline.connectors.owid.requests.get", fake_get)
+        from data_pipeline.connectors.owid import search_owid
+
+        results = search_owid("primary energy", limit=2)
+        assert len(results) == 2
+        assert results[0]["title"] == "Primary energy"
+        assert results[0]["metadata"]["parquet_url"]
+        assert all("indicator_id" in r for r in results)
+        assert seen["params"] == {"q": "primary energy", "kind": "indicator"}
+
+    def test_fetch_owid_search_downloads_parquet_and_filters_world(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        parquet_buf = io.BytesIO()
+        pd.DataFrame({
+            "country": ["World", "USA", "World"],
+            "year": [2020, 2020, 2021],
+            "primary_energy": [100.0, 200.0, 110.0],
+        }).to_parquet(parquet_buf, index=False)
+        parquet_bytes = parquet_buf.getvalue()
+
+        def fake_get(url: str, params: dict | None = None, timeout: object = None) -> _FakeResponse:
+            if params and "q" in params:
+                return _FakeResponse({"results": self.RESULTS})
+            return _FakeResponse(content=parquet_bytes)
+
+        monkeypatch.setattr("data_pipeline.connectors.owid.requests.get", fake_get)
+        from data_pipeline.connectors.owid import fetch_owid_search
+
+        result = fetch_owid_search(_config(tmp_path), search_key="primary_energy")
+        assert result.status == "success"
+        assert result.records_fetched == 2  # World rows only
+        df = read_raw("owid_search_primary_energy", tmp_path / "raw")
+        assert df is not None and set(df["country_code"]) == {"World"}
+
+
+class TestUnPopulationOffline:
+    def _xlsx(self) -> bytes:
+        buf = io.BytesIO()
+        with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+            pd.DataFrame({
+                "country": ["USA", "CHN"], "year": [2020, 2020], "population": [1, 2],
+            }).to_excel(writer, index=False)
+        return buf.getvalue()
+
+    def test_success_via_hdx_metadata(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls: list[str] = []
+
+        def fake_get(url: str, timeout: object = None, stream: bool = False) -> _FakeResponse:
+            calls.append(url)
+            if "download_metadata" in url:
+                return _FakeResponse({"download_url": "https://example.test/wpp.xlsx"})
+            return _FakeResponse(content=self._xlsx())
+
+        monkeypatch.setattr("data_pipeline.connectors.un_population.requests.get", fake_get)
+        from data_pipeline.connectors.un_population import fetch_un_population
+
+        result = fetch_un_population(_config(tmp_path))
+        assert result.status == "success"
+        assert result.records_fetched == 2
+        assert len(calls) == 2
+        assert calls[1] == "https://example.test/wpp.xlsx"
+        assert read_raw("un_population", tmp_path / "raw") is not None
+
+    def test_missing_download_url_is_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            "data_pipeline.connectors.un_population.requests.get",
+            lambda url, timeout=None, stream=False: _FakeResponse({}),
+        )
+        from data_pipeline.connectors.un_population import fetch_un_population
+
+        result = fetch_un_population(_config(tmp_path))
+        assert result.status == "error"
+        assert "download URL" in (result.error_message or "")
+
+
+class TestManualConnectorsOffline:
+    def test_berkeley_local_file_success(self, tmp_path: Path) -> None:
+        local = tmp_path / "Global_complete.txt"
+        local.write_text(
+            "% Berkeley Earth\n2020 1 2020.0 1.20 0.05\n2021 1 2021.0 1.30 0.05\n",
+            encoding="utf-8",
+        )
+        from data_pipeline.connectors.berkeley_earth import fetch_berkeley_earth
+
+        result = fetch_berkeley_earth(_config(tmp_path), local_file=local)
+        assert result.status == "success"
+        assert result.records_fetched == 2
+        df = read_raw("berkeley_earth", tmp_path / "raw")
+        assert df is not None and set(df["year"]) == {2020, 2021}
+        assert set(df["anomaly"]) == {1.2, 1.3}
+
+    def test_berkeley_missing_file_skipped(self, tmp_path: Path) -> None:
+        from data_pipeline.connectors.berkeley_earth import fetch_berkeley_earth
+
+        result = fetch_berkeley_earth(
+            _config(tmp_path), local_file=tmp_path / "absent.txt"
+        )
+        assert result.status == "skipped"
+        # Default raw-dir path resolution (the live test's call shape).
+        config = _config(tmp_path)
+        config.raw_dir.mkdir(parents=True, exist_ok=True)
+        default_path = fetch_berkeley_earth(config)
+        assert default_path.status == "skipped"
+
+    def test_climate_watch_skipped_without_network(self, tmp_path: Path) -> None:
+        from data_pipeline.connectors.climate_watch import fetch_climate_watch
+
+        result = fetch_climate_watch(_config(tmp_path))
+        assert result.status == "skipped"
+        assert "manually" in (result.error_message or "")
+
+    def test_comtrade_success_and_empty(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Real Comtrade envelope: {"count": ..., "data": [...], "error": ""}.
+        payloads = iter([
+            {"count": 1, "data": [{"period": "2020", "primaryValue": 123.0}], "error": ""},
+            {"count": 0, "data": [], "error": ""},
+        ])
+        monkeypatch.setattr(
+            "data_pipeline.connectors.un_comtrade.requests.get",
+            lambda url, params=None, timeout=None: _FakeResponse(next(payloads)),
+        )
+        from data_pipeline.connectors.un_comtrade import fetch_comtrade
+
+        config = _config(tmp_path)
+        ok = fetch_comtrade(config)
+        assert ok.status == "success" and ok.records_fetched == 1
+        df = read_raw("comtrade_ALL", tmp_path / "raw")
+        assert df is not None and df["primaryValue"].iloc[0] == 123.0
+        empty = fetch_comtrade(config)
+        assert empty.status == "skipped"
+
+    def test_comtrade_error_is_logged_on_fresh_db(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def fail_get(url: object, **kwargs: object) -> None:
+            raise requests.ConnectionError("down")
+
+        monkeypatch.setattr("data_pipeline.connectors.un_comtrade.requests.get", fail_get)
+        from data_pipeline.connectors.un_comtrade import fetch_comtrade
+
+        config = _config(tmp_path)  # fresh DB, no init_db
+        result = fetch_comtrade(config)
+        assert result.status == "error"
+        rows = _fetch_rows(config.metadata_db)
+        assert len(rows) == 1 and rows[0][1] == "error"

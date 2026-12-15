@@ -1,0 +1,40 @@
+name: Network Tests (scheduled)
+
+# Tripwire for external URL/API rot (e.g. the IMF WEO portal re-pinning
+# its download GUID each Apr/Oct release, Zenodo/EDGAR moves, OWID API
+# changes). Runs the @pytest.mark.network live tests weekly and on
+# manual dispatch. This workflow does not run on pull requests and does
+# not gate merges; failures here are a signal to re-pin/repair the
+# affected connector (see docs/plans/PLAN_FIX_TESTS.md section 14).
+on:
+  schedule:
+    - cron: "0 6 * * 1"  # Mondays 06:00 UTC
+  workflow_dispatch:
+
+jobs:
+  network:
+    name: Live network tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install poetry
+          poetry install --extras pipeline
+
+      - name: Run live network tests
+        env:
+          # Without this secret the live FRED test skips (visible in the
+          # run summary) instead of passing vacuously. Create the secret
+          # in repo settings to exercise the FRED API in scheduled runs.
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
+        run: poetry run pytest -m network -q

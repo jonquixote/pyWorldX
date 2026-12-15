@@ -1,0 +1,74 @@
+name: Coverage
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  coverage:
+    name: Coverage (pyworldx)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # coverage is installed into the Poetry venv (poetry install creates
+      # an isolated venv; a system-pip install would be invisible to
+      # `poetry run`). Long-term it should become a dev dependency with a
+      # regenerated lockfile in a Poetry environment (see plan section 13).
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install poetry
+          poetry install --extras pipeline
+          poetry run pip install "coverage>=7,<8"
+
+      - name: Run tests under coverage (branch)
+        env:
+          COVERAGE_FILE: .coverage.ci
+        run: poetry run coverage run --branch -m pytest -q
+
+      - name: Coverage summary
+        if: always()
+        env:
+          COVERAGE_FILE: .coverage.ci
+        run: |
+          {
+            echo '```text'
+            poetry run coverage report || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Coverage XML
+        if: always()
+        env:
+          COVERAGE_FILE: .coverage.ci
+        run: poetry run coverage xml -o coverage.xml || true
+
+      - name: Upload coverage XML
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-xml
+          path: coverage.xml
+          if-no-files-found: ignore
+
+      # Per-metric ratchet gate (lines/statements/branches/functions/
+      # combined floors in .coverage-thresholds.json; measured baseline
+      # and rationale in docs/plans/PLAN_FIX_TESTS.md section 13).
+      # Raise floors as coverage improves; do not lower them without
+      # updating that record.
+      - name: Check coverage thresholds
+        env:
+          COVERAGE_FILE: .coverage.ci
+        run: |
+          poetry run coverage json -o coverage.json
+          poetry run python scripts/check_coverage.py coverage.json

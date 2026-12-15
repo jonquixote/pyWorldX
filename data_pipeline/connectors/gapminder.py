@@ -87,6 +87,8 @@ def fetch_gapminder(
     # Rename columns to standard format
     if "date" in df.columns:
         df = df.rename(columns={"date": "year"})
+    if "year" in df.columns:
+        df["year"] = pd.to_numeric(df["year"], errors="coerce")
     if "value" in df.columns:
         df["value"] = pd.to_numeric(df["value"], errors="coerce")
     if "countryiso3code" in df.columns:
