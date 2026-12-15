@@ -82,8 +82,9 @@ def _owid_entity_names(indicator_id: int) -> dict[int, str]:
         values = (dims.get("entities") or {}).get("values") or []
         names: dict[int, str] = {}
         for entry in values:
-            if isinstance(entry, dict) and type(entry.get("id")) is int:
-                names[entry["id"]] = str(entry.get("name") or entry["id"])
+            entry_id = entry.get("id") if isinstance(entry, dict) else None
+            if isinstance(entry_id, int) and not isinstance(entry_id, bool):
+                names[entry_id] = str(entry.get("name") or entry_id)
         return names
     except Exception:
         return {}
@@ -111,7 +112,8 @@ def fetch_owid_indicator_points(indicator_id: int) -> list[dict[str, Any]]:
     names = _owid_entity_names(indicator_id)
     points: list[dict[str, Any]] = []
     for val, year, ent in zip(values, years, entities):
-        label = names.get(ent, str(ent)) if type(ent) is int else str(ent)
+        is_int_id = isinstance(ent, int) and not isinstance(ent, bool)
+        label = names.get(ent, str(ent)) if is_int_id else str(ent)
         points.append({"entity": label, "year": year, "value": val})
     return points
 
