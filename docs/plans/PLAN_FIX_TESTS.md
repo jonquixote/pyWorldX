@@ -1,0 +1,302 @@
+# Plan: Fix the failing test suite
+
+**Status: APPROVED and implemented on `agent/fix-failing-tests`** (plan approved by owner;
+implementation follows the fix order in §4, one commit per step, full suite run after each step).
+Branch: `agent/fix-failing-tests` (created from `main` @ `95fbb43` "preflight plan update", working tree clean at baseline).
+
+### Approved decisions (owner answers, recorded at approval)
+
+- **Q1:** Use the entire-dataset file. URL is configurable via `PipelineConfig.imf_weo_url`
+  / `IMF_WEO_URL` env var (the current release URL is only the overridable config
+  default — no GUID hard-coded in connector logic). A 404/HTTP error raises/returns a
+  clear `FetchResult(status="error")` naming the URL and status; re-pinning a new
+  release is a config/env change, not a code change.
+- **Q2:** Select sheets by name (`Countries`, `Country Groups`, `Commodity Prices`),
+  skip the cover sheet, derive the vintage label from the release (URL filename →
+  cover/sheet title), and test that cover-sheet rows never reach raw parquet.
+- **Q3 (recommended default adopted):** store a real sha256 of the downloaded bytes;
+  vintage label derived from the release (see Q2).
+- **Q4:** Fix centrally in `metadata_db` via a shared ensure-init
+  (`CREATE TABLE IF NOT EXISTS` before any read/write), failing test first.
+- **Q5:** Mock IMF only. The other 19 live network tests are follow-up work (listed in §7).
+  Network tests are excluded by default via `addopts`; live IMF test asserts `> 0` records.
+- **Q6 (recommended default adopted):** no CI change in this branch. A scheduled
+  `-m network` job (tripwire for URL rot) is follow-up work (§7); until then the live
+  test is run manually / with `-m ""`.
+- **Q7 (recommended default adopted):** `records_fetched == 2` was a copy-paste error;
+  replaced with exact synthetic counts in mocked tests and `> 0` in the live test.
+- **Q8:** Plan moved to `docs/plans/PLAN_FIX_TESTS.md` so it is tracked.
+
+Working constraints honoured throughout: Python 3.14 venv (`.venv`,
+`pip install -e ".[pipeline]"`), **no Poetry**, no dependency-pin changes,
+no `.env`/secrets touched, nothing read from or written to the GRIP-USGS-PIPELINE repo.
+
+---
+
+## 1. Baseline (Step 1 — measured, not assumed)
+
+Commands run in `/srv/agent-work/pyWorldX`:
+
+```
+git -c safe.directory=/srv/agent-work/pyWorldX status   # clean, on main → created agent/fix-failing-tests
+git -c safe.directory=/srv/agent-work/pyWorldX log -1   # 95fbb43 (HEAD -> main, origin/main) preflight plan update
+PATH="$PWD/.venv/bin:$PATH" .venv/bin/pytest -q -rf 2>&1 | tee /tmp/pytest_baseline.txt
+```
+
+Result (196 s, Python 3.14.4, pytest 9.2.0, numpy 2.5.5, pandas 2.3.3 — i.e. the pip/3.14
+stack, *not* the Poetry lockfile's numpy 1.26.4):
+
+| Passed | Failed | Skipped | Errors | Collected |
+|-------:|-------:|--------:|-------:|----------:|
+| 1209 | 1 | 1 | 0 | 1211 |
+
+This exactly matches the last-known-good run (1209 passed / 1 skipped / 1 failed), and the
+sole failure is the same test: `TestIMFWEOConnector::test_auto_download_works`.
+There are **no other failures and no collection errors** to diagnose.
+
+The 1 skip is pre-existing and unrelated: `tests/unit/test_sobol_decomposition.py:187`
+("No variable showed non-zero MC variance — model may have no spread with this seed"),
+a conditional skip in the core suite.
+
+Warnings (non-failing, see §6): Typer/click deprecation, and a `PytestCacheWarning`
+(permission denied writing the pre-existing `.pytest_cache`, which is git-ignored).
+
+**Impact scope:** the failure is confined to `data_pipeline`. All core-engine tests pass;
+`pyworldx/` does not import `imf_weo` or `metadata_db` (only lazy imports of
+`parquet_store`/`usgs` in `pyworldx/data/bridge.py` and `pyworldx/calibration/empirical.py`).
+The core simulation engine is unaffected.
+
+---
+
+## 2. Diagnosis of the one failure (Step 2 — verified in source and live)
+
+Test id: `data_pipeline/tests/test_remaining_connectors.py::TestIMFWEOConnector::test_auto_download_works`
+
+Traceback chain (from `/tmp/pytest_baseline.txt`):
+
+```
+data_pipeline/connectors/imf_weo.py:47   r.raise_for_status()
+  → requests.exceptions.HTTPError: 404 … https://www.imf.org/-/media/files/publications/weo/weo-database/2025/april/weohistorical.xlsx
+data_pipeline/connectors/imf_weo.py:62   record_fetch(...)          # error-handling path
+data_pipeline/storage/metadata_db.py:77  conn.execute("INSERT INTO fetch_log …")
+  → sqlite3.OperationalError: no such table: fetch_log
+```
+
+There are **three stacked defects**; fixing only the first still leaves a red test.
+
+### Defect 1 (category b — dead/changed external URL) — CONFIRMED
+
+`data_pipeline/connectors/imf_weo.py:29` hard-codes the April 2025 "Historical WEO
+Forecasts Database" file. Verified live with `requests` (same call the code makes):
+
+- Old URL: **404** on both HEAD and GET (reproduces the baseline).
+  (A `curl -I` with a browser UA returns Akamai 403 instead — bot filtering is
+  UA-dependent, so do not rely on `curl` probes for this host.)
+- IMF moved the WEO database to the IMF Data portal: *"As of October 2025, the World
+  Economic Outlook database … will be accessible through the IMF Data portal"*
+  (`imf.org/en/publications/weo/weo-database/changes`; dataset page
+  `data.imf.org/en/datasets/IMF.RES:WEO`). The legacy April-2025 file is still *linked*
+  from the old page but the file itself is gone.
+- Current entire-dataset file (linked from the IMF dataset page, "October 2026 WEO
+  Entire Dataset in Excel"): `https://data.imf.org/-/media/iData/External-Storage/Documents/0FA3DC49A04D446E9D69DBEB29979E1C/en/WEOOct2026all.xlsx`
+  — verified **200**, `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`,
+  ≈5.4 MB download, `PK\x03\x04` header (the code's existing validity check). The
+  dataset landing page itself returns 403 to `requests`, so the file URL cannot be
+  reliably scraped from HTML at runtime; it must be pinned in code (see risk in Q1).
+
+### Defect 2 (category a — code bug) — CONFIRMED, and systemic
+
+`record_fetch` (`metadata_db.py:64-88`) inserts into `fetch_log` without ensuring the
+schema exists; only `init_db` (line 10) creates the tables. Reproduced in isolation
+on a fresh temp DB: `record_fetch`, `record_source_version`, `record_transform`,
+`get_source_info` and `list_all_sources` **all** raise
+`OperationalError: no such table: …` before any `init_db`, and leave a stray empty
+`.db` file behind.
+
+This is not IMF-specific: in ~30 connectors the *error*-path `record_fetch` precedes
+the first `init_db` (which sits on the success path), e.g. `carbon_atlas.py`,
+`gapminder.py`, `unido.py`, `ihme_gbd.py`, `hyde.py`, `noaa.py`, `usgs.py`, …
+The CLI masks it by calling `init_db` first (`data_pipeline/cli.py`, 10 call sites);
+direct API/test callers hit it — `TestIMFWEOConnector` notably does **not** call
+`init_db`, unlike its neighbouring Gapminder/UN/UNIDO tests (`test_remaining_connectors.py`
+lines 154/178/202). Net effect of the bug: any download failure crashes with a
+secondary `OperationalError` instead of returning the intended
+`FetchResult(status="error", …)` — the original error is masked and no fetch is logged.
+
+### Defect 3 (category d — test depends on live network; plus a suspect assertion)
+
+The test is already class-marked `@pytest.mark.network` (line 88), but **nothing
+deselects network tests by default**: `pyproject.toml:54` `addopts = "-v --tb=short"`
+has no `-m` filter, so all **20** `@pytest.mark.network` tests run locally by default
+(19 passed this run because this environment has network and those endpoints are up;
+1 failed). CI differs: `.github/workflows/ci.yml:65` runs pipeline tests with
+`-m "not network"`, and the core job doesn't collect `data_pipeline/tests` at all —
+so this failure is invisible in CI today.
+
+Also suspect: line 109 asserts `result.records_fetched == 2`. A real WEO file has
+thousands of rows (see Defect 1b below); `== 2` looks copy-pasted from a synthetic-data
+test and there is no evidence it ever passed against the real file. It must be
+replaced (exact count in a mocked unit test; `> 0` in the live test).
+
+### Discovery that makes a URL-only fix wrong (must be in scope if URL changes)
+
+Downloaded and inspected the current Oct-2026 file in memory (5 sheets):
+
+| Sheet | Shape (header=None) |
+|---|---|
+| `October 2026 WEO` (cover) | (19, 9) — mostly empty title sheet |
+| `Countries` | (8669, 81), header row 0 |
+| `Country Groups` | (690, 81), header row 0 |
+| `Commodity Prices` | (76, 81), header row 0 |
+| `Country Group Composition` | (627, 6), header row 0 |
+
+Current code (`pd.read_excel(..., header=None)`, first sheet only, line 90) would
+silently write the **19-row cover sheet** to the raw parquet store and report
+19 "records". Just swapping the URL string therefore turns a loud crash into
+silent wrong data. Any URL fix must also select the data sheet(s) explicitly and
+fix the hard-coded version label `"WEO_Apr2025"` (line 105). Downstream risk is
+low: `normalize_imf_weo` and the `imf_weo_parse` chain transform are pass-through
+placeholders today.
+
+---
+
+## 3. Failure table
+
+| # | Test / area | Root cause | Category | Proposed fix | Files touched | Risk |
+|---|---|---|---|---|---|---|
+| 1a | `TestIMFWEOConnector::test_auto_download_works` (live URL) | Hard-coded Apr-2025 `weohistorical.xlsx` URL returns 404 since IMF moved WEO to `data.imf.org` (Oct 2025) | (b) dead external URL | Pin verified Oct-2026 entire-dataset URL; select data sheet(s) instead of first/cover sheet; update version label (derive from vintage, not hard-coded); compute sha256 instead of `""`. Subject to Q1/Q2. | `data_pipeline/connectors/imf_weo.py` | **Medium** — URL contains a per-release GUID segment, will rot again at next Apr/Oct release (live test is the tripwire); dataset semantics change (entire dataset vs historical-forecasts) needs owner nod |
+| 1b | Same test, error path | `record_fetch` inserts before `fetch_log` exists on a fresh DB; crash masks the real HTTP error and loses the failure log. Latent in ~30 connectors' error paths; CLI masks it, direct callers don't | (a) code bug | Central fix in `metadata_db.py`: every public function ensures schema first (e.g. shared `_connect()` that mkdirs the parent + `CREATE TABLE IF NOT EXISTS …`, or call `init_db` at entry). Keep `init_db` public API unchanged. Add fresh-DB regression tests for all `record_*`/`get_*` functions. | `data_pipeline/storage/metadata_db.py`, new `data_pipeline/tests/test_metadata_db.py` | **Low** — DDL is idempotent (`IF NOT EXISTS`); success paths already init. Slight per-write overhead, negligible |
+| 1c | Same test (design) | Live-network test runs in the default local suite; asserts `records_fetched == 2` which cannot hold for the real file; doesn't call `init_db` | (d) network-dependent test (+ test bug) | Split: mocked offline unit tests (success with synthetic xlsx, 404 error path asserting `FetchResult(status="error")` + fetch-log row and *no exception*, local-file path) run by default; keep one live test behind `@pytest.mark.network` asserting `status == "success"` and `records_fetched > 0`. Use stdlib `monkeypatch`/`unittest.mock` on `requests.get` — no new dependency (repo has no HTTP-mock pattern/library today). | `data_pipeline/tests/test_remaining_connectors.py` | **Low** |
+| 2 | 20 `@pytest.mark.network` tests suite-wide | Marked but not excluded by default locally (`addopts` has no `-m`); default run is network-dependent and flaky/offline-hostile. CI pipeline job already excludes them | (d) network-dependent tests | Add `-m "not network"` to `addopts` so bare `pytest` is offline-deterministic (verified interaction in §5). Optionally, later phase: mocked counterparts for the other live tests. Subject to Q5. | `pyproject.toml` (line 54 only) | **Low** — probe-verified (§5) that CLI `-m network` still wins and CI's duplicate `-m "not network"` still works |
+| 3 | Environment noise (not failures) | `PytestCacheWarning` (pre-existing `.pytest_cache` perms); Typer/click deprecation warning on py3.14 stack | (c) environment | None required for green suite. Optional: delete stale `.pytest_cache` (git-ignored). Do **not** change dependency pins for these without separate approval. | — | None |
+
+Category key given in the task: (a) code bug, (b) dead/changed external URL/API,
+(c) missing dependency/environment, (d) live-network-dependent test. No missing
+dependencies were found — the `.venv` (3.14) runs everything else green.
+
+---
+
+## 4. Fix order
+
+Environment first, then code bugs, then flaky-network hygiene — with tests written
+first (TDD) so each fix has a red→green demonstration:
+
+0. **Baseline & branch (done).** Branch `agent/fix-failing-tests`; baseline recorded
+   above in `/tmp/pytest_baseline.txt`. No dependency or lockfile changes.
+1. **Red tests for the `metadata_db` bug.** Add `data_pipeline/tests/test_metadata_db.py`
+   calling each `record_*`/`get_*` function on a fresh DB path (no `init_db`) —
+   watch them fail with `no such table`, replicating the production symptom in isolation.
+2. **Fix `metadata_db.py` (Defect 1b)** centrally so schema creation precedes any
+   read/write and parent directories are created. Re-run step 1 tests (green) and the
+   IMF error-path scenario.
+3. **Mocked IMF unit tests (Defect 1c, red first).** Synthetic-xlsx success test and
+   fake-404 error-path test (asserts graceful `FetchResult` + logged row) in
+   `test_remaining_connectors.py`, unmarked so they run by default.
+4. **IMF connector fix (Defect 1a)** — only after Q1/Q2 are answered: new URL,
+   explicit sheet selection (`header=0`, chosen sheet(s)), vintage version label,
+   real sha256. Mocked tests from step 3 define the expected contract.
+5. **Network-by-default hygiene (row 2).** `addopts` change in `pyproject.toml`;
+   rewrite the live IMF test's assertion (`> 0`); verify all three invocation styles (§5).
+6. **Full verification (§5)**, then stop and report. No commit/push without approval.
+
+Explicit non-goals: no core-engine (`pyworldx/`) changes, no Poetry/lockfile changes,
+no new mocking library, no GRIP-USGS-PIPELINE access, no `.env` changes.
+
+---
+
+## 5. How to verify (exact commands, in order)
+
+All commands use the venv interpreter per project guidance (not bare `pytest`/`poetry run`):
+
+```bash
+# 1) metadata_db regression tests (new file)
+.venv/bin/python -m pytest data_pipeline/tests/test_metadata_db.py -q
+
+# 2) IMF mocked unit tests (offline; runs by default after step 5)
+.venv/bin/python -m pytest data_pipeline/tests/test_remaining_connectors.py -k IMFWEO -q
+
+# 3) The formerly failing live test, explicitly opted in
+.venv/bin/python -m pytest data_pipeline/tests/test_remaining_connectors.py::TestIMFWEOConnector::test_auto_download_works -m network -q
+
+# 4) Default suite (post-change semantics: network deselected, offline-deterministic)
+.venv/bin/python -m pytest -q -rf
+#    expect: 0 failed, 0 errors, 1 pre-existing skip (sobol), collected = 1211 + new tests − 20 network-deselected
+
+# 5) CI-parity pipeline run (mirrors .github/workflows/ci.yml:65)
+.venv/bin/python -m pytest data_pipeline/tests/ -q -m "not network"
+
+# 6) Everything including live network tests, network permitting (final gate)
+.venv/bin/python -m pytest -q -rf -m ""
+#    expect: 0 failed (the live IMF test now hits the verified data.imf.org URL), 1 skipped
+
+# 7) Lint/typecheck on touched files (note: pyproject mypy overrides ignore data_pipeline.*)
+.venv/bin/ruff check data_pipeline/storage/metadata_db.py data_pipeline/connectors/imf_weo.py data_pipeline/tests/test_metadata_db.py data_pipeline/tests/test_remaining_connectors.py
+.venv/bin/python -m pytest --collect-only -q -m network   # sanity: live selection still = 20 (+ any renamed)
+```
+
+Pre-verified pytest `-m` behaviour (probe with `-o addopts='-m "not network"'` before
+changing anything): addopts alone deselects the 20 network tests (1191/1211);
+CLI `-m network` overrides addopts (20 selected); CI's duplicate CLI
+`-m "not network"` alongside addopts works (deselects correctly); `-m ""` selects all 1211.
+
+---
+
+## 6. Open questions for the owner (please answer before implementation)
+
+- **Q1 — Dataset semantics (blocks step 4).** The verified replacement is the IMF
+  Data portal's *current-vintage entire dataset* (Oct 2026), not the *Historical
+  Forecasts* file the connector originally pointed at. Is current-vintage acceptable,
+  or do you need historical-forecasts specifically (no working legacy URL was found;
+  that becomes a research task), or should auto-download be dropped to local-file-only
+  like the manual connectors? Related: pin the GUID URL and accept re-pinning each
+  Apr/Oct release (live test catches rot), or invest in resolving it dynamically
+  (portal page returns 403 to `requests`; scraping would be fragile)?
+- **Q2 — Sheet handling.** Read `Countries` only, concatenate the three data sheets
+  (Countries / Country Groups / Commodity Prices) with a sheet-name column, or read
+  all sheets? Current downstream code is pass-through, so any choice is low-risk today,
+  but it defines the raw parquet shape.
+- **Q3 — Version/checksum bookkeeping.** OK to replace hard-coded `"WEO_Apr2025"`
+  with a vintage derived from the URL/config, and to store a real sha256 of the
+  downloaded bytes (currently always `""`)?
+- **Q4 — `metadata_db` fix scope.** Central fix for all `record_*`/`get_*` functions
+  (recommended; fixes ~30 connectors' latent error-path crash at once) vs. minimal
+  fix only in `imf_weo.py`'s error handler? Central changes a shared module's
+  contract from "caller must `init_db` first" to "safe on a fresh path" — any
+  downstream caller depending on the old strictness?
+- **Q5 — Network tests by default.** Add `-m "not network"` to `addopts`
+  (recommended; probe-verified compatible with CI and with `-m network` opt-in),
+  or keep `addopts` unchanged and just document the `-m "not network"` command?
+  And: mock counterparts now only for IMF (this plan), or also for the other 19
+  live network tests in the same pass (larger scope)?
+- **Q6 — Live-test CI coverage.** CI's pipeline job excludes network tests entirely,
+  so future URL rot (like this one) is invisible in CI. Want a scheduled/nightly
+  `-m network` job, or is local/manual live runs sufficient?
+- **Q7 — The `records_fetched == 2` assertion.** Was it ever true against the real
+  file? Plan assumes it was a copy-paste error and replaces it with `> 0` (live) /
+  exact synthetic count (mocked). Confirm.
+- **Q8 — This plan file.** `PLAN_FIX_TESTS.md` matches `.gitignore`'s `/*.md` rule,
+  so it is currently ignored/untracked. Force-add it when committing, or leave it
+  local-only?
+
+---
+
+## 7. Follow-up work (out of scope for this branch, per Q5/Q6)
+
+Mocked offline counterparts + periodic live runs for the other 19 `@pytest.mark.network`
+tests (IMF WEO is the only connector dual-covered by mocked unit tests here):
+
+- `data_pipeline/tests/test_connectors.py::TestConnectorDataFlow`: `test_world_bank_data_written_and_readable`, `test_noaa_data_written_and_readable`, `test_gcp_data_written_and_readable`, `test_fred_data_written_and_readable`
+- `data_pipeline/tests/test_edgar.py::TestEDGARConnector`: `test_fetch_co2`, `test_unknown_gas_returns_error`
+- `data_pipeline/tests/test_ihme_hmd_gapminder.py`: `TestIHMEGBDConnector::test_fetch_dalys`, `::test_unknown_indicator_returns_error`, `TestHMDConnector::test_fetch_life_expectancy`, `TestGapminderConnector::test_fetch_population`
+- `data_pipeline/tests/test_owid.py::TestOwidSearch`: `test_search_returns_results`, `test_search_has_parquet_url`, `test_search_keys`
+- `data_pipeline/tests/test_remaining_connectors.py`: `TestGapminderConnector::test_auto_fetch_works`, `TestUNPopulationConnector::test_auto_fetch_works`, `TestUNIDOConnector::test_auto_fetch_works`
+- `data_pipeline/tests/test_remaining_connectors_final.py::TestManualConnectors`: `test_berkeley_earth_skipped`, `test_climate_watch_skipped`, `test_un_comtrade_skipped`
+
+Also follow-up: a scheduled CI job running `-m network` (Q6) to catch future
+external-URL rot (the next WEO release will require re-pinning `IMF_WEO_URL` /
+the `imf_weo_url` config default).
+
+---
+
+*Stop point: this plan is ready for review. No implementation will start until approved.*
+*(Superseded: approved by owner — see "Approved decisions" at the top.)*
