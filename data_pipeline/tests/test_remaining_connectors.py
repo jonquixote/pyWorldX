@@ -287,6 +287,15 @@ class TestIMFWEOConnectorUnit:
         assert PipelineConfig().imf_weo_url is None
         monkeypatch.delenv("IMF_WEO_URL")
         assert str(PipelineConfig().imf_weo_url).startswith("https://data.imf.org/")
+        # Explicit whitespace is stripped; env whitespace around a URL too.
+        padded = PipelineConfig(imf_weo_url="  https://explicit.example/x.xlsx  ")
+        assert padded.imf_weo_url == "https://explicit.example/x.xlsx"
+        monkeypatch.setenv("IMF_WEO_URL", "  https://env.example/WEOApr2027all.xlsx  ")
+        assert PipelineConfig().imf_weo_url == "https://env.example/WEOApr2027all.xlsx"
+        # model_validate goes through the same __init__ precedence.
+        assert PipelineConfig.model_validate({}).imf_weo_url == (
+            "https://env.example/WEOApr2027all.xlsx"
+        )
 
     def test_no_url_configured_is_a_clear_error_without_network(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

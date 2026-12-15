@@ -49,7 +49,9 @@ class PipelineConfig(BaseModel):
         # Presence-based (not falsiness-based): an explicit url (incl. ""
         # or None, which disables the download) beats the env var; an
         # env var that is empty/whitespace disables it; no env var at
-        # all leaves the field default in place.
+        # all leaves the field default in place. Strings are stripped.
+        if isinstance(data.get("imf_weo_url"), str):
+            data["imf_weo_url"] = data["imf_weo_url"].strip()
         if "imf_weo_url" not in data:
             env_weo_url = os.environ.get("IMF_WEO_URL")
             if env_weo_url is not None:
