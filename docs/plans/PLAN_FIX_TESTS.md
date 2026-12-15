@@ -510,3 +510,22 @@ Raise the floors as coverage improves. Touched `data_pipeline` modules
 remain at 100% lines+branches (§12). Threshold changes are confined to
 `.coverage-thresholds.json` + the new workflow; no dependency pins were
 added (`coverage` is installed ad-hoc in CI only, as in the local venv).
+
+Reviewer corrections applied to this task: `coverage` must be installed
+into the Poetry venv in CI (`poetry run pip install`, since Poetry venvs
+are isolated — a system-pip install is invisible to `poetry run` and the
+job would never measure); per-metric floors are enforced by
+`scripts/check_coverage.py` (parses `coverage json`, checks lines,
+statements, branches, functions and combined against
+`.coverage-thresholds.json`) wired as the workflow gate, replacing the
+combined-only `--fail-under`. The functions metric counts named
+functions (excluding the `''` module pseudo-function) with non-empty
+`executed_lines`, methods and zero-statement defs included in the
+denominator. `CLAUDE.md`'s stale flat-100% claim now points at the
+ratchet floors. The workflow also runs on push to `main`, always
+uploads its XML/summary diagnostics, and a py3.12 dispatch run should
+confirm the numbers in the CI environment (margin to each floor is
+~1.3–1.7 points). Making the coverage job a *required* status check
+(branch protection) remains an owner repo-settings step; the threshold
+amendment itself was made under the delegated follow-up instruction
+and should be confirmed on the PR.
