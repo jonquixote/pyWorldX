@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
+import io
+import sqlite3
 import tempfile
 from pathlib import Path
 
 import pandas as pd
 import pytest
+import requests
 
 from data_pipeline.config import PipelineConfig
 from data_pipeline.storage.metadata_db import init_db
@@ -84,6 +88,189 @@ class TestUSGSNormalizer:
 
 
 # ── Connector Fetch Tests ─────────────────────────────────────────────
+
+def _make_weo_xlsx() -> bytes:
+    """Synthetic WEO entire-dataset workbook: cover sheet + 3 data sheets."""
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        pd.DataFrame({
+            "title": ["COVER_SENTINEL", "October 2026 World Economic Outlook"],
+            "value": [12345, "x"],
+        }).to_excel(writer, sheet_name="October 2026 WEO", index=False)
+        pd.DataFrame([
+            ["IMF.RES:WEO(9.0.0)", "AND.NGDP_R.A", "AND", "Andorra", 1.0, 2.0],
+            ["IMF.RES:WEO(9.0.0)", "AND.NGDP_RPCH.A", "AND", "Andorra", 3.0, 4.0],
+        ], columns=["DATASET", "SERIES_CODE", "COUNTRY.ID", "COUNTRY", "2025", "2026"]
+        ).to_excel(writer, sheet_name="Countries", index=False)
+        pd.DataFrame([
+            ["IMF.RES:WEO(9.0.0)", "G001.NGDP_RPCH.A", "G001", "World", 3.1, 3.2],
+        ], columns=["DATASET", "SERIES_CODE", "COUNTRY.ID", "COUNTRY", "2025", "2026"]
+        ).to_excel(writer, sheet_name="Country Groups", index=False)
+        pd.DataFrame([
+            ["IMF.RES:WEO(9.0.0)", "G001.PALLFNFW.A", "G001", "World", 100.0, 110.0],
+        ], columns=["DATASET", "SERIES_CODE", "COUNTRY.ID", "COUNTRY", "2025", "2026"]
+        ).to_excel(writer, sheet_name="Commodity Prices", index=False)
+    return buf.getvalue()
+
+
+class _FakeResponse:
+    def __init__(self, content: bytes):
+        self.content = content
+
+    def raise_for_status(self) -> None:
+        pass
+
+
+class _Fake404Response:
+    status_code = 404
+
+    def __init__(self, url: str):
+        self.url = url
+
+    def raise_for_status(self) -> None:
+        raise requests.HTTPError("404 Client Error: Not Found", response=self)
+
+
+def _imf_config(tmp_path: Path, url: str = "https://example.test/WEOOct2026all.xlsx") -> PipelineConfig:
+    return PipelineConfig(
+        raw_dir=tmp_path / "raw",
+        aligned_dir=tmp_path / "aligned",
+        cache_dir=tmp_path / "cache",
+        metadata_db=tmp_path / "metadata.db",
+        imf_weo_url=url,
+    )
+
+
+def _fetch_log_rows(db_path: Path) -> list[tuple]:
+    conn = sqlite3.connect(str(db_path))
+    try:
+        return conn.execute(
+            "SELECT source_id, status, error_message FROM fetch_log ORDER BY id"
+        ).fetchall()
+    finally:
+        conn.close()
+
+
+class TestIMFWEOConnectorUnit:
+    """Offline (mocked-network) tests for the IMF WEO connector."""
+
+    def test_download_success_uses_config_url_and_data_sheets(self, tmp_path, monkeypatch):
+        content = _make_weo_xlsx()
+        seen: dict[str, str] = {}
+
+        def fake_get(url, timeout=None):
+            seen["url"] = url
+            return _FakeResponse(content)
+
+        monkeypatch.setattr("data_pipeline.connectors.imf_weo.requests.get", fake_get)
+        config = _imf_config(tmp_path, url="https://example.test/custom/WEOOct2026all.xlsx")
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+        from data_pipeline.storage.metadata_db import get_source_info
+        from data_pipeline.storage.parquet_store import read_raw
+
+        result = fetch_imf_weo(config)
+
+        assert seen["url"] == "https://example.test/custom/WEOOct2026all.xlsx"
+        assert result.status == "success"
+        # 2 Countries + 1 Country Groups + 1 Commodity Prices data rows.
+        assert result.records_fetched == 4
+        assert result.checksum_sha256 == hashlib.sha256(content).hexdigest()
+        assert result.source_version == "WEO_Oct2026"
+        info = get_source_info(config.metadata_db, "imf")
+        assert info is not None and info["version"] == "WEO_Oct2026"
+        df = read_raw("imf_weo", config.raw_dir)
+        assert df is not None and len(df) == 4
+        assert set(df["sheet_name"]) == {"Countries", "Country Groups", "Commodity Prices"}
+
+    def test_cover_sheet_rows_never_reach_raw_parquet(self, tmp_path):
+        local = tmp_path / "WEOOct2026all.xlsx"
+        local.write_bytes(_make_weo_xlsx())
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+        from data_pipeline.storage.parquet_store import read_raw
+
+        result = fetch_imf_weo(config, local_file=local)
+
+        assert result.status == "success"
+        assert result.records_fetched == 4
+        df = read_raw("imf_weo", config.raw_dir)
+        assert df is not None
+        assert "COVER_SENTINEL" not in df.astype(str).values.ravel().tolist()
+        assert "October 2026 WEO" not in set(df["sheet_name"])
+
+    def test_http_404_returns_clear_error_and_logs_without_crashing(self, tmp_path, monkeypatch):
+        url = "https://example.test/WEOOct2026all.xlsx"
+
+        def fake_get(u, timeout=None):
+            return _Fake404Response(u)
+
+        monkeypatch.setattr("data_pipeline.connectors.imf_weo.requests.get", fake_get)
+        config = _imf_config(tmp_path, url=url)  # fresh DB: no init_db call
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        result = fetch_imf_weo(config)  # must not raise OperationalError
+
+        assert result.status == "error"
+        assert result.records_fetched == 0
+        assert "404" in (result.error_message or "")
+        assert url in (result.error_message or "")
+        rows = _fetch_log_rows(config.metadata_db)
+        assert len(rows) == 1 and rows[0][1] == "error"
+
+    def test_url_taken_from_env_var(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("IMF_WEO_URL", "https://example.test/env/WEOOct2026all.xlsx")
+        seen: dict[str, str] = {}
+
+        def fake_get(url, timeout=None):
+            seen["url"] = url
+            return _FakeResponse(_make_weo_xlsx())
+
+        monkeypatch.setattr("data_pipeline.connectors.imf_weo.requests.get", fake_get)
+        config = PipelineConfig(
+            raw_dir=tmp_path / "raw",
+            aligned_dir=tmp_path / "aligned",
+            cache_dir=tmp_path / "cache",
+            metadata_db=tmp_path / "metadata.db",
+        )
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+        result = fetch_imf_weo(config)
+
+        assert result.status == "success"
+        assert seen["url"] == "https://example.test/env/WEOOct2026all.xlsx"
+
+    def test_no_url_configured_is_a_clear_error_without_network(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("IMF_WEO_URL", raising=False)
+
+        def fail_get(url, timeout=None):  # pragma: no cover - must not be called
+            raise AssertionError("network must not be called when no URL is configured")
+
+        monkeypatch.setattr("data_pipeline.connectors.imf_weo.requests.get", fail_get)
+        config = _imf_config(tmp_path, url="")
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+        result = fetch_imf_weo(config)
+
+        assert result.status == "error"
+        assert "IMF_WEO_URL" in (result.error_message or "")
+
+    def test_non_excel_download_is_an_error_and_is_logged(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(
+            "data_pipeline.connectors.imf_weo.requests.get",
+            lambda url, timeout=None: _FakeResponse(b"<html>not excel</html>"),
+        )
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+        result = fetch_imf_weo(config)
+
+        assert result.status == "error"
+        rows = _fetch_log_rows(config.metadata_db)
+        assert len(rows) == 1 and rows[0][1] == "error"
+
 
 @pytest.mark.network
 class TestIMFWEOConnector:
