@@ -5,7 +5,7 @@ name: Network Tests (scheduled)
 # changes). Runs the @pytest.mark.network live tests weekly and on
 # manual dispatch. This workflow does not run on pull requests and does
 # not gate merges; failures here are a signal to re-pin/repair the
-# affected connector (see docs/plans/PLAN_FIX_TESTS.md section 7).
+# affected connector (see docs/plans/PLAN_FIX_TESTS.md section 14).
 on:
   schedule:
     - cron: "0 6 * * 1"  # Mondays 06:00 UTC
@@ -15,6 +15,7 @@ jobs:
   network:
     name: Live network tests
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - uses: actions/checkout@v4
@@ -31,4 +32,9 @@ jobs:
           poetry install --extras pipeline
 
       - name: Run live network tests
+        env:
+          # Without this secret the live FRED test skips (visible in the
+          # run summary) instead of passing vacuously. Create the secret
+          # in repo settings to exercise the FRED API in scheduled runs.
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
         run: poetry run pytest -m network -q

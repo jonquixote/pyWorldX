@@ -33,6 +33,14 @@ class TestEDGARConnector:
             result = fetch_edgar(config, gas="co2")
             assert result.status == "success"
             assert result.records_fetched > 0
+            # Real-shaped data (not citation preamble text): the TOTALS
+            # BY COUNTRY sheet carries country_code_a3 + name columns.
+            from data_pipeline.storage.parquet_store import read_raw
+
+            df = read_raw("edgar_co2", config.raw_dir)
+            assert df is not None
+            assert "country_code_a3" in df.columns
+            assert "name" in df.columns
     
     def test_unknown_gas_returns_error(self):
         """Unknown gas should return error."""
@@ -64,6 +72,7 @@ class TestEDGARNormalizer:
     def test_normalizer_handles_data(self):
         """Should normalize EDGAR data."""
         import pandas as pd
+
         from data_pipeline.transforms.normalize import normalize_source
         
         df = pd.DataFrame({

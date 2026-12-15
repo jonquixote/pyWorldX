@@ -286,6 +286,9 @@ CLI `-m network` overrides addopts (20 selected); CI's duplicate CLI
 
 ## 7. Follow-up work (out of scope for this branch, per Q5/Q6)
 
+> Superseded by §14: the counterparts and scheduled job listed here were
+> implemented in the follow-up branch; this section is the original list.
+
 Mocked offline counterparts + periodic live runs for the other 19 `@pytest.mark.network`
 tests (IMF WEO is the only connector dual-covered by mocked unit tests here):
 
@@ -478,38 +481,6 @@ the agent environment (see §11); thresholds file unchanged.
 
 ---
 
-## 14. Offline counterparts for the 19 live tests + scheduled network tripwire
-
-Task 2 (`fb5abfe`, `7c06b61`, `389b43b`): new
-`data_pipeline/tests/test_connectors_offline.py` (27 tests) gives every
-live `@pytest.mark.network` test an offline counterpart (20 total incl.
-the pre-existing IMF unit tests). The first reviewer pass found several
-fakes used fictional shapes that hid real production bugs; fakes now use
-verified real shapes (checked against the live endpoints) and production
-was fixed to match:
-
-- IHME/HMD: parallel OWID arrays + entity-ID→name mapping via
-  `.metadata.json` (was grid arithmetic mapping everything to entity 0).
-- EDGAR: real multi-sheet workbook detection (TOTALS BY COUNTRY,
-  header row 9) instead of first-sheet citation ingestion; empty/bad
-  zip paths now log fetch errors.
-- GCP: real `ISO 3166-1 alpha-3` header candidate (was all `UNK`).
-- Comtrade: real `{data: [...]}` envelope (was always `skipped`).
-- FRED: duplicate second request removed (test pins one call + params);
-  per-series `fetch_all` pinned for FRED and World Bank.
-- Gapminder/UNIDO: `year` coerced numeric after rename.
-
-Task 3 (this commit): `.github/workflows/network-tests.yml` runs the
-live suite weekly (Mon 06:00 UTC) and on manual dispatch — a tripwire
-for external URL/API rot (next WEO re-pin ~April 2027), not a PR gate.
-Local verification: `pytest -m network` = **20 passed** (IMF 403
-cooldown had cleared). Default suite after both tasks: **1295 passed,
-1 skipped, 20 deselected**. Remaining follow-ups from §7 are now only
-the WEO re-pin itself (config/env, at release time) and the coverage
-required-check/branch-protection settings noted in §13.
-
----
-
 ## 13. Follow-up sequence on `agent/coverage-network-followups`
 
 PR #5 merged (merge commit `0664246`); this section records the follow-up
@@ -561,3 +532,35 @@ confirm the numbers in the CI environment (margin to each floor is
 (branch protection) remains an owner repo-settings step; the threshold
 amendment itself was made under the delegated follow-up instruction
 and should be confirmed on the PR.
+
+## 14. Offline counterparts for the 19 live tests + scheduled network tripwire
+
+Task 2 (`fb5abfe`, `7c06b61`, `389b43b`): new
+`data_pipeline/tests/test_connectors_offline.py` (27 tests) gives every
+live `@pytest.mark.network` test an offline counterpart (20 total incl.
+the pre-existing IMF unit tests). The first reviewer pass found several
+fakes used fictional shapes that hid real production bugs; fakes now use
+verified real shapes (checked against the live endpoints) and production
+was fixed to match:
+
+- IHME/HMD: parallel OWID arrays + entity-ID→name mapping via
+  `.metadata.json` (was grid arithmetic mapping everything to entity 0).
+- EDGAR: real multi-sheet workbook detection (TOTALS BY COUNTRY,
+  header row 9) instead of first-sheet citation ingestion; empty/bad
+  zip paths now log fetch errors.
+- GCP: real `ISO 3166-1 alpha-3` header candidate (was all `UNK`).
+- Comtrade: real `{data: [...]}` envelope (was always `skipped`).
+- FRED: duplicate second request removed (test pins one call + params);
+  per-series `fetch_all` pinned for FRED and World Bank.
+- Gapminder/UNIDO: `year` coerced numeric after rename.
+
+Task 3 (this commit): `.github/workflows/network-tests.yml` runs the
+live suite weekly (Mon 06:00 UTC) and on manual dispatch — a tripwire
+for external URL/API rot (next WEO re-pin ~April 2027), not a PR gate.
+Local verification: `pytest -m network` = **20 passed** (IMF 403
+cooldown had cleared). Default suite after both tasks: **1295 passed,
+1 skipped, 20 deselected**. Remaining follow-ups from §7 are now only
+the WEO re-pin itself (config/env, at release time) and the coverage
+required-check/branch-protection settings noted in §13.
+
+---
