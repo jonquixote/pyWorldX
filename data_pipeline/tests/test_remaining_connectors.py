@@ -7,6 +7,7 @@ import io
 import sqlite3
 import tempfile
 from pathlib import Path
+from typing import Optional
 
 import pandas as pd
 import pytest
@@ -89,6 +90,12 @@ class TestUSGSNormalizer:
 
 # ── Connector Fetch Tests ─────────────────────────────────────────────
 
+WEO_COLUMNS = [
+    "DATASET", "SERIES_CODE", "COUNTRY.ID", "COUNTRY",
+    "2025", "2026", "LATEST_ACTUAL_ANNUAL_DATA",
+]
+
+
 def _make_weo_xlsx() -> bytes:
     """Synthetic WEO entire-dataset workbook: cover sheet + 3 data sheets."""
     buf = io.BytesIO()
@@ -100,20 +107,20 @@ def _make_weo_xlsx() -> bytes:
         pd.DataFrame([
             ["IMF.RES:WEO(9.0.0)", "AND.NGDP_R.A", "AND", "Andorra", 1.0, 2.0, 2025],
             ["IMF.RES:WEO(9.0.0)", "AND.NGDP_RPCH.A", "AND", "Andorra", 3.0, 4.0, "FY2025/26"],
-        ], columns=["DATASET", "SERIES_CODE", "COUNTRY.ID", "COUNTRY", "2025", "2026", "LATEST_ACTUAL_ANNUAL_DATA"]
+        ], columns=WEO_COLUMNS
         ).to_excel(writer, sheet_name="Countries", index=False)
         pd.DataFrame([
             ["IMF.RES:WEO(9.0.0)", "G001.NGDP_RPCH.A", "G001", "World", 3.1, 3.2, 2024],
-        ], columns=["DATASET", "SERIES_CODE", "COUNTRY.ID", "COUNTRY", "2025", "2026", "LATEST_ACTUAL_ANNUAL_DATA"]
+        ], columns=WEO_COLUMNS
         ).to_excel(writer, sheet_name="Country Groups", index=False)
         pd.DataFrame([
             ["IMF.RES:WEO(9.0.0)", "G001.PALLFNFW.A", "G001", "World", 100.0, 110.0, None],
-        ], columns=["DATASET", "SERIES_CODE", "COUNTRY.ID", "COUNTRY", "2025", "2026", "LATEST_ACTUAL_ANNUAL_DATA"]
+        ], columns=WEO_COLUMNS
         ).to_excel(writer, sheet_name="Commodity Prices", index=False)
     return buf.getvalue()
 
 
-def _write_workbook(path: Path, sheets: dict) -> Path:
+def _write_workbook(path: Path, sheets: dict[str, pd.DataFrame]) -> Path:
     with pd.ExcelWriter(path, engine="openpyxl") as writer:
         for name, frame in sheets.items():
             frame.to_excel(writer, sheet_name=name, index=False)
@@ -121,7 +128,7 @@ def _write_workbook(path: Path, sheets: dict) -> Path:
 
 
 class _FakeResponse:
-    def __init__(self, content: bytes):
+    def __init__(self, content: bytes) -> None:
         self.content = content
 
     def raise_for_status(self) -> None:
@@ -131,14 +138,18 @@ class _FakeResponse:
 class _Fake404Response:
     status_code = 404
 
-    def __init__(self, url: str):
+    def __init__(self, url: str) -> None:
         self.url = url
 
     def raise_for_status(self) -> None:
-        raise requests.HTTPError("404 Client Error: Not Found", response=self)
+        # Deliberately no "404" in the message: the connector must derive
+        # the status code from the response, not echo the exception text.
+        raise requests.HTTPError("Not Found", response=self)
 
 
-def _imf_config(tmp_path: Path, url: str = "https://example.test/WEOOct2026all.xlsx") -> PipelineConfig:
+def _imf_config(
+    tmp_path: Path, url: str = "https://example.test/WEOOct2026all.xlsx"
+) -> PipelineConfig:
     return PipelineConfig(
         raw_dir=tmp_path / "raw",
         aligned_dir=tmp_path / "aligned",
@@ -161,11 +172,13 @@ def _fetch_log_rows(db_path: Path) -> list[tuple]:
 class TestIMFWEOConnectorUnit:
     """Offline (mocked-network) tests for the IMF WEO connector."""
 
-    def test_download_success_uses_config_url_and_data_sheets(self, tmp_path, monkeypatch):
+    def test_download_success_uses_config_url_and_data_sheets(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         content = _make_weo_xlsx()
         seen: dict[str, str] = {}
 
-        def fake_get(url, timeout=None):
+        def fake_get(url: str, timeout: Optional[int] = None) -> _FakeResponse:
             seen["url"] = url
             return _FakeResponse(content)
 
@@ -186,11 +199,16 @@ class TestIMFWEOConnectorUnit:
         assert result.source_version == "WEO_Oct2026"
         info = get_source_info(config.metadata_db, "imf")
         assert info is not None and info["version"] == "WEO_Oct2026"
+        assert info["checksum_sha256"] == result.checksum_sha256
         df = read_raw("imf_weo", config.raw_dir)
         assert df is not None and len(df) == 4
         assert set(df["sheet_name"]) == {"Countries", "Country Groups", "Commodity Prices"}
+        # Mixed int/text column is stringified, values preserved.
+        assert set(df["LATEST_ACTUAL_ANNUAL_DATA"].dropna().astype(str)) == {
+            "2025", "FY2025/26", "2024",
+        }
 
-    def test_cover_sheet_rows_never_reach_raw_parquet(self, tmp_path):
+    def test_cover_sheet_rows_never_reach_raw_parquet(self, tmp_path: Path) -> None:
         local = tmp_path / "WEOOct2026all.xlsx"
         local.write_bytes(_make_weo_xlsx())
         config = _imf_config(tmp_path)
@@ -202,15 +220,18 @@ class TestIMFWEOConnectorUnit:
 
         assert result.status == "success"
         assert result.records_fetched == 4
+        assert result.checksum_sha256 == hashlib.sha256(local.read_bytes()).hexdigest()
         df = read_raw("imf_weo", config.raw_dir)
         assert df is not None
         assert "COVER_SENTINEL" not in df.astype(str).values.ravel().tolist()
         assert "October 2026 WEO" not in set(df["sheet_name"])
 
-    def test_http_404_returns_clear_error_and_logs_without_crashing(self, tmp_path, monkeypatch):
+    def test_http_404_returns_clear_error_and_logs_without_crashing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         url = "https://example.test/WEOOct2026all.xlsx"
 
-        def fake_get(u, timeout=None):
+        def fake_get(u: str, timeout: Optional[int] = None) -> _Fake404Response:
             return _Fake404Response(u)
 
         monkeypatch.setattr("data_pipeline.connectors.imf_weo.requests.get", fake_get)
@@ -222,16 +243,18 @@ class TestIMFWEOConnectorUnit:
 
         assert result.status == "error"
         assert result.records_fetched == 0
-        assert "404" in (result.error_message or "")
+        assert "HTTP 404" in (result.error_message or "")
         assert url in (result.error_message or "")
         rows = _fetch_log_rows(config.metadata_db)
         assert len(rows) == 1 and rows[0][1] == "error"
 
-    def test_url_taken_from_env_var(self, tmp_path, monkeypatch):
+    def test_url_taken_from_env_var(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         monkeypatch.setenv("IMF_WEO_URL", "https://example.test/env/WEOOct2026all.xlsx")
         seen: dict[str, str] = {}
 
-        def fake_get(url, timeout=None):
+        def fake_get(url: str, timeout: Optional[int] = None) -> _FakeResponse:
             seen["url"] = url
             return _FakeResponse(_make_weo_xlsx())
 
@@ -265,11 +288,13 @@ class TestIMFWEOConnectorUnit:
         monkeypatch.delenv("IMF_WEO_URL")
         assert str(PipelineConfig().imf_weo_url).startswith("https://data.imf.org/")
 
-    def test_no_url_configured_is_a_clear_error_without_network(self, tmp_path, monkeypatch):
+    def test_no_url_configured_is_a_clear_error_without_network(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         # Explicit "" must beat the env var (presence-based precedence).
         monkeypatch.setenv("IMF_WEO_URL", "https://env.example/WEOApr2027all.xlsx")
 
-        def fail_get(url, timeout=None):  # pragma: no cover - must not be called
+        def fail_get(url: str, timeout: Optional[int] = None) -> None:  # pragma: no cover
             raise AssertionError("network must not be called when no URL is configured")
 
         monkeypatch.setattr("data_pipeline.connectors.imf_weo.requests.get", fail_get)
@@ -328,7 +353,9 @@ class TestIMFWEOConnectorUnit:
         assert _derive_vintage("https://x/download.xlsx", ["October 2026 WEO"]) == "WEO_Oct2026"
         assert _derive_vintage("https://x/download.xlsx", ["Countries"]) == "WEO_unknown"
 
-    def test_non_excel_download_is_an_error_and_is_logged(self, tmp_path, monkeypatch):
+    def test_non_excel_download_is_an_error_and_is_logged(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         monkeypatch.setattr(
             "data_pipeline.connectors.imf_weo.requests.get",
             lambda url, timeout=None: _FakeResponse(b"<html>not excel</html>"),
@@ -339,8 +366,102 @@ class TestIMFWEOConnectorUnit:
         result = fetch_imf_weo(config)
 
         assert result.status == "error"
+        assert "not a valid Excel" in (result.error_message or "")
         rows = _fetch_log_rows(config.metadata_db)
         assert len(rows) == 1 and rows[0][1] == "error"
+
+    def test_timeout_returns_clear_error_and_logs(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def fake_get(url: str, timeout: Optional[int] = None) -> None:
+            raise requests.Timeout("timed out")
+
+        monkeypatch.setattr("data_pipeline.connectors.imf_weo.requests.get", fake_get)
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        result = fetch_imf_weo(config)
+        assert result.status == "error"
+        assert "example.test" in (result.error_message or "")
+        assert "timed out" in (result.error_message or "")
+        assert len(_fetch_log_rows(config.metadata_db)) == 1
+
+    def test_http_error_without_response_reports_unknown_status(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def fake_get(url: str, timeout: Optional[int] = None) -> None:
+            raise requests.HTTPError("boom")
+
+        monkeypatch.setattr("data_pipeline.connectors.imf_weo.requests.get", fake_get)
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        result = fetch_imf_weo(config)
+        assert result.status == "error"
+        assert "HTTP unknown" in (result.error_message or "")
+
+    def test_corrupt_excel_after_pk_header_is_an_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            "data_pipeline.connectors.imf_weo.requests.get",
+            lambda url, timeout=None: _FakeResponse(b"PK\x03\x04garbage"),
+        )
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        result = fetch_imf_weo(config)
+        assert result.status == "error"
+        assert "Could not parse" in (result.error_message or "")
+        assert len(_fetch_log_rows(config.metadata_db)) == 1
+
+    def test_only_cover_sheet_workbook_is_an_error(self, tmp_path: Path) -> None:
+        local = _write_workbook(tmp_path / "WEOOct2026all.xlsx", {
+            "October 2026 WEO": pd.DataFrame({"title": ["cover"]}),
+        })
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        result = fetch_imf_weo(config, local_file=local)
+        assert result.status == "error"
+        assert "Countries" in (result.error_message or "")
+
+    def test_vintage_falls_back_to_cover_sheet_title(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            "data_pipeline.connectors.imf_weo.requests.get",
+            lambda url, timeout=None: _FakeResponse(_make_weo_xlsx()),
+        )
+        config = _imf_config(tmp_path, url="https://example.test/download.xlsx")
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        result = fetch_imf_weo(config)
+        assert result.status == "success"
+        assert result.source_version == "WEO_Oct2026"
+
+    def test_unknown_vintage_is_noted_in_metadata(self, tmp_path: Path) -> None:
+        local = _write_workbook(tmp_path / "generic.xlsx", {
+            "Countries": pd.DataFrame([[1.0]], columns=["2025"]),
+            "Country Groups": pd.DataFrame([[2.0]], columns=["2025"]),
+            "Commodity Prices": pd.DataFrame([[3.0]], columns=["2025"]),
+        })
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+        from data_pipeline.storage.metadata_db import get_source_info
+
+        result = fetch_imf_weo(config, local_file=local)
+        assert result.status == "success"
+        assert result.source_version == "WEO_unknown"
+        info = get_source_info(config.metadata_db, "imf")
+        assert info is not None
+        assert "vintage could not be derived" in (info["notes"] or "")
 
 
 @pytest.mark.network

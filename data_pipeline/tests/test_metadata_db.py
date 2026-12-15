@@ -28,7 +28,8 @@ from data_pipeline.storage.metadata_db import (
 def _rows(db: Path, table: str) -> list[tuple]:
     conn = sqlite3.connect(str(db))
     try:
-        return conn.execute(f"SELECT * FROM {table}").fetchall()  # noqa: S608 - test-only table names
+        # Test-only helper: table names are literals at the call sites.
+        return conn.execute(f"SELECT * FROM {table}").fetchall()
     finally:
         conn.close()
 
