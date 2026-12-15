@@ -7,11 +7,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 
-def init_db(db_path: Path) -> None:
-    """Create metadata tables if they don't exist."""
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(db_path))
-    conn.executescript("""
+_SCHEMA = """
         CREATE TABLE IF NOT EXISTS source_versions (
             source_id TEXT PRIMARY KEY,
             version TEXT,
@@ -56,9 +52,26 @@ def init_db(db_path: Path) -> None:
             status TEXT,
             details TEXT
         );
-    """)
+    """
+
+
+def _connect(db_path: Path) -> sqlite3.Connection:
+    """Connect to the metadata DB, creating parent dirs and tables if needed.
+
+    Shared ensure-init: every public function goes through here so callers
+    never have to call ``init_db`` before reading or writing (previously a
+    fresh DB crashed with ``no such table: fetch_log`` on the error path).
+    """
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path))
+    conn.executescript(_SCHEMA)
     conn.commit()
-    conn.close()
+    return conn
+
+
+def init_db(db_path: Path) -> None:
+    """Create metadata tables if they don't exist."""
+    _connect(db_path).close()
 
 
 def record_fetch(
@@ -73,7 +86,7 @@ def record_fetch(
     duration: float = 0.0,
 ) -> None:
     """Log a fetch operation to the metadata database."""
-    conn = sqlite3.connect(str(db_path))
+    conn = _connect(db_path)
     conn.execute(
         """
         INSERT INTO fetch_log
@@ -100,7 +113,7 @@ def record_source_version(
     notes: Optional[str] = None,
 ) -> None:
     """Record or update a source version in the metadata database."""
-    conn = sqlite3.connect(str(db_path))
+    conn = _connect(db_path)
     conn.execute(
         """
         INSERT OR REPLACE INTO source_versions
@@ -126,7 +139,7 @@ def record_transform(
     error_message: Optional[str] = None,
 ) -> None:
     """Log a transform operation to the metadata database."""
-    conn = sqlite3.connect(str(db_path))
+    conn = _connect(db_path)
     conn.execute(
         """
         INSERT INTO transform_log
@@ -143,7 +156,7 @@ def record_transform(
 
 def get_source_info(db_path: Path, source_id: str) -> Optional[dict[str, Any]]:
     """Get the latest version info for a source."""
-    conn = sqlite3.connect(str(db_path))
+    conn = _connect(db_path)
     conn.row_factory = sqlite3.Row
     row = conn.execute(
         "SELECT * FROM source_versions WHERE source_id = ?", (source_id,)
@@ -156,7 +169,7 @@ def get_source_info(db_path: Path, source_id: str) -> Optional[dict[str, Any]]:
 
 def list_all_sources(db_path: Path) -> list[dict[str, Any]]:
     """List all sources with their latest version info."""
-    conn = sqlite3.connect(str(db_path))
+    conn = _connect(db_path)
     conn.row_factory = sqlite3.Row
     rows = conn.execute(
         "SELECT * FROM source_versions ORDER BY source_id"
