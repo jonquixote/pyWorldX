@@ -113,6 +113,13 @@ def _make_weo_xlsx() -> bytes:
     return buf.getvalue()
 
 
+def _write_workbook(path: Path, sheets: dict) -> Path:
+    with pd.ExcelWriter(path, engine="openpyxl") as writer:
+        for name, frame in sheets.items():
+            frame.to_excel(writer, sheet_name=name, index=False)
+    return path
+
+
 class _FakeResponse:
     def __init__(self, content: bytes):
         self.content = content
@@ -273,6 +280,53 @@ class TestIMFWEOConnectorUnit:
 
         assert result.status == "error"
         assert "IMF_WEO_URL" in (result.error_message or "")
+
+    def test_missing_data_sheet_is_an_error(self, tmp_path) -> None:
+        local = _write_workbook(tmp_path / "WEOOct2026all.xlsx", {
+            "October 2026 WEO": pd.DataFrame({"title": ["cover"]}),
+            "Countries": pd.DataFrame([[1.0]], columns=["2025"]),
+            "Country Groups": pd.DataFrame([[2.0]], columns=["2025"]),
+            # Commodity Prices deliberately missing (future-rename guard).
+        })
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+        from data_pipeline.storage.parquet_store import read_raw
+
+        result = fetch_imf_weo(config, local_file=local)
+        assert result.status == "error"
+        assert "Commodity Prices" in (result.error_message or "")
+        assert read_raw("imf_weo", config.raw_dir) is None
+
+    def test_empty_data_sheet_is_an_error(self, tmp_path) -> None:
+        local = _write_workbook(tmp_path / "WEOOct2026all.xlsx", {
+            "Countries": pd.DataFrame([[1.0]], columns=["2025"]),
+            "Country Groups": pd.DataFrame([[2.0]], columns=["2025"]),
+            "Commodity Prices": pd.DataFrame(columns=["2025"]),  # header only
+        })
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        result = fetch_imf_weo(config, local_file=local)
+        assert result.status == "error"
+        assert "Commodity Prices" in (result.error_message or "")
+        assert "empty" in (result.error_message or "")
+
+    def test_stringify_mixed_columns_handles_list_and_na(self) -> None:
+        from data_pipeline.connectors.imf_weo import _stringify_mixed_columns
+
+        df = pd.DataFrame({"c": pd.Series([2025, "FY2025/26", pd.NA, [1, 2]], dtype=object)})
+        out = _stringify_mixed_columns(df)
+        assert out["c"].tolist() == ["2025", "FY2025/26", None, "[1, 2]"]
+
+    def test_derive_vintage_filename_variants(self) -> None:
+        from data_pipeline.connectors.imf_weo import _derive_vintage
+
+        assert _derive_vintage("https://x/WEOOct2026all.xlsx", []) == "WEO_Oct2026"
+        assert _derive_vintage("https://x/WEO_Oct2026all.xlsx", []) == "WEO_Oct2026"
+        assert _derive_vintage("https://x/download.xlsx", ["October 2026 WEO"]) == "WEO_Oct2026"
+        assert _derive_vintage("https://x/download.xlsx", ["Countries"]) == "WEO_unknown"
 
     def test_non_excel_download_is_an_error_and_is_logged(self, tmp_path, monkeypatch):
         monkeypatch.setattr(

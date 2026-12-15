@@ -10,7 +10,8 @@ The download URL is configuration, not logic: it comes from
 The portal re-pins its GUID media URL each Apr/Oct release, so re-pinning is
 a config/env change. No release URL is hard-coded in this module.
 
-Coverage: 1980-2031, 190+ countries (current vintage).
+Coverage: 190+ countries; annual columns from 1980 through the current
+vintage's final projection year.
 """
 
 from __future__ import annotations
@@ -37,32 +38,41 @@ from data_pipeline.storage.parquet_store import write_raw
 DATA_SHEETS = ("Countries", "Country Groups", "Commodity Prices")
 
 _MONTH_ABBR = {
-    "january": "Jan", "february": "Feb", "march": "Mar", "april": "Apr",
-    "may": "May", "june": "Jun", "july": "Jul", "august": "Aug",
-    "september": "Sep", "october": "Oct", "november": "Nov", "december": "Dec",
+    "january": "Jan", "jan": "Jan", "february": "Feb", "feb": "Feb",
+    "march": "Mar", "mar": "Mar", "april": "Apr", "apr": "Apr",
+    "may": "May", "june": "Jun", "jun": "Jun", "july": "Jul", "jul": "Jul",
+    "august": "Aug", "aug": "Aug", "september": "Sep", "sep": "Sep",
+    "sept": "Sep", "october": "Oct", "oct": "Oct", "november": "Nov",
+    "nov": "Nov", "december": "Dec", "dec": "Dec",
 }
+
+_FULL_MONTH_YEAR_RE = re.compile(
+    r"\b(January|February|March|April|May|June|July|August|"
+    r"September|October|November|December)\s+(20\d{2})\b",
+    re.IGNORECASE,
+)
+_ABBR_YEAR_RE = re.compile(r"\b([A-Za-z]{3,9})[\s_-]?(20\d{2})\b", re.IGNORECASE)
+_FILENAME_VINTAGE_RE = re.compile(r"WEO[\s_-]?([A-Za-z]{3,9})\.?(20\d{2})", re.IGNORECASE)
 
 
 def _derive_vintage(url: str, sheet_names: list[str]) -> str:
     """Derive the WEO vintage label (e.g. ``WEO_Oct2026``) from the release.
 
     Prefers the release encoded in the download filename
-    (``WEOOct2026all.xlsx``); falls back to a month/year in a sheet title
-    (e.g. the cover sheet ``October 2026 WEO``); else ``WEO_unknown``.
+    (``WEOOct2026all.xlsx``, ``WEO_Oct2026all.xlsx``); falls back to a
+    month/year in a sheet title (e.g. the cover sheet ``October 2026 WEO``);
+    else ``WEO_unknown`` (callers record that provenance gap in notes).
     """
-    match = re.search(r"WEO(Apr|Oct)(20\d{2})", url, re.IGNORECASE)
-    if match:
-        return f"WEO_{match.group(1).title()}{match.group(2)}"
+    match = _FILENAME_VINTAGE_RE.search(url)
+    if match and (abbr := _MONTH_ABBR.get(match.group(1).lower())):
+        return f"WEO_{abbr}{match.group(2)}"
     for name in sheet_names:
-        match = re.search(
-            r"\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+(20\d{2})\b",
-            name, re.IGNORECASE,
-        )
+        match = _FULL_MONTH_YEAR_RE.search(name)
         if match:
             return f"WEO_{_MONTH_ABBR[match.group(1).lower()]}{match.group(2)}"
-        match = re.search(r"\b(Apr|Oct)(20\d{2})\b", name, re.IGNORECASE)
-        if match:
-            return f"WEO_{match.group(1).title()}{match.group(2)}"
+        match = _ABBR_YEAR_RE.search(name)
+        if match and (abbr := _MONTH_ABBR.get(match.group(1).lower())):
+            return f"WEO_{abbr}{match.group(2)}"
     return "WEO_unknown"
 
 
@@ -75,26 +85,41 @@ def _stringify_mixed_columns(df: pd.DataFrame) -> pd.DataFrame:
     int64 and fails on the strings. Mixed text/non-text columns are stored
     as text (nulls preserved); homogeneous columns are left untouched.
     """
-    for col in df.columns:
-        series = df[col]
-        if series.dtype != object:
+    for col, series in list(df.items()):
+        if not isinstance(series, pd.Series) or series.dtype != object:
             continue
-        non_null = series.dropna()
-        has_text = non_null.map(lambda v: isinstance(v, str)).any()
-        has_other = non_null.map(lambda v: not isinstance(v, str)).any()
+        non_null = series.map(lambda v: not _is_null(v))
+        present = series[non_null]
+        has_text = present.map(lambda v: isinstance(v, str)).any()
+        has_other = present.map(lambda v: not isinstance(v, str)).any()
         if has_text and has_other:
-            df[col] = series.map(lambda v: None if pd.isna(v) else str(v))
+            df[col] = series.map(lambda v: None if _is_null(v) else str(v))
     return df
+
+
+def _is_null(value: object) -> bool:
+    """Scalar-safe null check (``pd.isna`` returns arrays for list cells)."""
+    try:
+        return bool(pd.isna(value))
+    except (TypeError, ValueError):
+        return False
 
 
 def _error_result(
     config: PipelineConfig, source_id: str, message: str, t0: float,
 ) -> FetchResult:
-    """Log a failed fetch and return its (non-raising) error result."""
-    record_fetch(
-        config.metadata_db, source_id, "error",
-        error_message=message, duration=time.time() - t0,
-    )
+    """Best-effort log of a failed fetch; return its error result.
+
+    Logging/storage failures are swallowed so they can never mask the
+    original fetch error by raising in place of the FetchResult.
+    """
+    try:
+        record_fetch(
+            config.metadata_db, source_id, "error",
+            error_message=message, duration=time.time() - t0,
+        )
+    except Exception:
+        pass
     return FetchResult(
         source_id=source_id, status="error",
         error_message=message, cache_hit=False,
@@ -110,7 +135,7 @@ def fetch_imf_weo(
     t0 = time.time()
 
     # Try local file first
-    if local_file and local_file.exists():
+    if local_file and local_file.is_file():
         return _process_weo_file(config, local_file)
 
     # Auto-download from the configured URL (no release URL in logic).
@@ -155,8 +180,15 @@ def fetch_imf_weo(
 
 
 def _process_weo_file(config: PipelineConfig, local_file: Path) -> FetchResult:
-    with open(local_file, "rb") as f:
-        content = f.read()
+    try:
+        with open(local_file, "rb") as f:
+            content = f.read()
+    except OSError as e:
+        return _error_result(
+            config, "imf_weo",
+            f"Could not read local WEO file {local_file}: {e}",
+            time.time(),
+        )
     sha = hashlib.sha256(content).hexdigest()
     return _process_weo_content(config, content, sha, False, str(local_file))
 
@@ -176,29 +208,27 @@ def _process_weo_content(
     try:
         workbook = pd.ExcelFile(io.BytesIO(content))
         sheet_names = workbook.sheet_names
-        selected = [s for s in DATA_SHEETS if s in sheet_names]
-        if not selected:
+        missing = [s for s in DATA_SHEETS if s not in sheet_names]
+        if missing:
             return _error_result(
                 config, source_id,
-                f"WEO workbook has none of the expected data sheets "
-                f"{list(DATA_SHEETS)}; found {sheet_names}. "
-                f"Refusing to read the first/cover sheet as data.",
+                f"WEO workbook is missing expected data sheet(s) {missing}; "
+                f"found {sheet_names}. Refusing partial data and refusing "
+                f"to read the first/cover sheet as data.",
                 t0,
             )
         frames = []
-        for sheet in selected:
+        for sheet in DATA_SHEETS:
             df = pd.read_excel(workbook, sheet_name=sheet)
             if df.empty:
-                continue
+                return _error_result(
+                    config, source_id,
+                    f"WEO data sheet {sheet!r} is empty.",
+                    t0,
+                )
             df = df.copy()
             df["sheet_name"] = sheet
             frames.append(df)
-        if not frames:
-            return _error_result(
-                config, source_id,
-                f"WEO data sheets {selected} are all empty.",
-                t0,
-            )
         df = pd.concat(frames, ignore_index=True)
         df = _stringify_mixed_columns(df)
     except Exception as e:
@@ -211,22 +241,33 @@ def _process_weo_content(
     df["source_id"] = source_id
     df["source_variable"] = "imf_weo"
     records = len(df)
-
-    write_raw(df, source_id, config.raw_dir)
-
     vintage = _derive_vintage(url, sheet_names)
-    init_db(config.metadata_db)
-    record_source_version(
-        config.metadata_db, "imf", vintage,
-        checksum=checksum, records=records,
-        fetched_at=datetime.now(timezone.utc).isoformat(),
-        url=url, fmt="xlsx",
-    )
-    duration = time.time() - t0
-    record_fetch(
-        config.metadata_db, source_id, "success",
-        records=records, checksum=checksum, cache_hit=cache_hit, duration=duration,
-    )
+
+    try:
+        write_raw(df, source_id, config.raw_dir)
+        init_db(config.metadata_db)
+        record_source_version(
+            config.metadata_db, "imf", vintage,
+            checksum=checksum, records=records,
+            fetched_at=datetime.now(timezone.utc).isoformat(),
+            url=url, fmt="xlsx",
+            notes=(
+                "vintage could not be derived from URL or sheet titles"
+                if vintage == "WEO_unknown" else None
+            ),
+        )
+        duration = time.time() - t0
+        record_fetch(
+            config.metadata_db, source_id, "success",
+            records=records, checksum=checksum,
+            cache_hit=cache_hit, duration=duration,
+        )
+    except Exception as e:
+        return _error_result(
+            config, source_id,
+            f"Could not store WEO data: {e}",
+            t0,
+        )
 
     return FetchResult(
         source_id=source_id, status="success",
