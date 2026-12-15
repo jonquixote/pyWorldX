@@ -1,9 +1,10 @@
 """Offline (mocked-network) tests for connectors with live network tests.
 
-Counterparts to the 19 ``@pytest.mark.network`` tests in test_connectors.py,
-test_edgar.py, test_ihme_hmd_gapminder.py, test_owid.py and
-test_remaining_connectors*.py: the live versions stay network-marked, these
-run by default with fakes at the requests / fetch_with_cache boundary
+Counterparts to the 20 ``@pytest.mark.network`` tests (19 new here plus the
+pre-existing IMF WEO unit tests in test_remaining_connectors.py) in
+test_connectors.py, test_edgar.py, test_ihme_hmd_gapminder.py, test_owid.py
+and test_remaining_connectors*.py: the live versions stay network-marked,
+these run by default with fakes at the requests / fetch_with_cache boundary
 asserting parsed records, raw-parquet read-back, and error logging on a
 fresh metadata DB (no explicit init_db, per the ensure-init contract).
 """
@@ -16,6 +17,7 @@ import json
 import sqlite3
 import zipfile
 from pathlib import Path
+from typing import ClassVar
 
 import pandas as pd
 import pytest
@@ -86,6 +88,20 @@ class TestWorldBankOffline:
         df = read_raw("world_bank_SP.POP.TOTL", tmp_path / "raw")
         assert df is not None and len(df) == 2
         assert set(df["date"]) == {2020, 2022}
+        assert set(df["value"]) == {100, 300}
+
+    def test_fetch_all_success(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        _fake_cache(monkeypatch, "world_bank", _wb_payload([
+            {"countryiso3code": "USA", "date": "2020", "value": "100"},
+        ]))
+        from data_pipeline.connectors.world_bank import INDICATORS, fetch_all
+
+        results = fetch_all(_config(tmp_path))
+        assert len(results) == len(INDICATORS)
+        assert all(r.status == "success" for r in results)
+        assert {r.source_id for r in results} == {
+            f"world_bank_{code}" for code in INDICATORS.values()
+        }
 
     def test_fetch_indicator_error_is_logged(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -116,6 +132,7 @@ class TestNoaaOffline:
         assert result.records_fetched == 2
         df = read_raw("noaa_co2_annual", tmp_path / "raw")
         assert df is not None and set(df["year"]) == {2020, 2021}
+        assert set(df["co2_ppm"]) == {414.2, 416.5}
 
 
 class TestGcpOffline:
@@ -157,7 +174,7 @@ class TestGcpOffline:
 
 
 class TestFredOffline:
-    PAYLOAD = {"observations": [
+    PAYLOAD: ClassVar[dict] = {"observations": [
         {"date": "2020-01-01", "value": "100.5"},
         {"date": "2021-01-01", "value": "200.5"},
         {"date": "2022-01-01", "value": "."},
@@ -198,6 +215,21 @@ class TestFredOffline:
         result = fetch_fred_series(_config(tmp_path), series_key="cpi")
         assert result.status == "error"
         assert "FRED_API_KEY" in (result.error_message or "")
+
+    def test_fetch_all_success(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        seen_series: list[str] = []
+
+        def fake_get(url: str, params: dict | None = None, timeout: object = None) -> _FakeResponse:
+            seen_series.append((params or {})["series_id"])
+            return _FakeResponse(self.PAYLOAD)
+
+        monkeypatch.setattr("data_pipeline.connectors.fred.requests.get", fake_get)
+        from data_pipeline.connectors.fred import SERIES, fetch_all
+
+        results = fetch_all(_config(tmp_path, fred_api_key="test-key"))
+        assert len(results) == len(SERIES)
+        assert all(r.status == "success" for r in results)
+        assert seen_series == list(SERIES.values())  # one call per series
 
 
 class TestEdgarOffline:
@@ -396,7 +428,7 @@ class TestGapminderUnidoOffline:
 
 
 class TestOwidOffline:
-    RESULTS = [
+    RESULTS: ClassVar[list] = [
         {"title": "Primary energy", "indicator_id": 11,
          "metadata": {"parquet_url": "https://example.test/data.parquet",
                       "column": "primary_energy"}},
@@ -420,6 +452,7 @@ class TestOwidOffline:
         assert len(results) == 2
         assert results[0]["title"] == "Primary energy"
         assert results[0]["metadata"]["parquet_url"]
+        assert all("indicator_id" in r for r in results)
         assert seen["params"] == {"q": "primary energy", "kind": "indicator"}
 
     def test_fetch_owid_search_downloads_parquet_and_filters_world(
@@ -475,6 +508,7 @@ class TestUnPopulationOffline:
         assert result.status == "success"
         assert result.records_fetched == 2
         assert len(calls) == 2
+        assert calls[1] == "https://example.test/wpp.xlsx"
         assert read_raw("un_population", tmp_path / "raw") is not None
 
     def test_missing_download_url_is_error(
@@ -505,6 +539,7 @@ class TestManualConnectorsOffline:
         assert result.records_fetched == 2
         df = read_raw("berkeley_earth", tmp_path / "raw")
         assert df is not None and set(df["year"]) == {2020, 2021}
+        assert set(df["anomaly"]) == {1.2, 1.3}
 
     def test_berkeley_missing_file_skipped(self, tmp_path: Path) -> None:
         from data_pipeline.connectors.berkeley_earth import fetch_berkeley_earth
@@ -513,6 +548,11 @@ class TestManualConnectorsOffline:
             _config(tmp_path), local_file=tmp_path / "absent.txt"
         )
         assert result.status == "skipped"
+        # Default raw-dir path resolution (the live test's call shape).
+        config = _config(tmp_path)
+        config.raw_dir.mkdir(parents=True, exist_ok=True)
+        default_path = fetch_berkeley_earth(config)
+        assert default_path.status == "skipped"
 
     def test_climate_watch_skipped_without_network(self, tmp_path: Path) -> None:
         from data_pipeline.connectors.climate_watch import fetch_climate_watch
