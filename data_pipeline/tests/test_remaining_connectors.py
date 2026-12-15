@@ -291,9 +291,10 @@ class TestIMFWEOConnector:
             
             from data_pipeline.connectors.imf_weo import fetch_imf_weo
             result = fetch_imf_weo(config)
-            # IMF URL is working, so this should succeed
+            # Live test (opt in with -m network): the configured IMF WEO
+            # entire-dataset URL is reachable and yields real data rows.
             assert result.status == "success"
-            assert result.records_fetched == 2
+            assert result.records_fetched > 0
 
 
 class TestNasaEarthdataConnector:
