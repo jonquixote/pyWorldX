@@ -409,3 +409,39 @@ Final verification after this pass: default suite **1231 passed, 1 skipped,
 conflated collected/selected). Note: IMF's portal intermittently returns
 403 under repeated fetches (observed during review) — live tests can flake
 externally; the mocked suite is unaffected. Still not pushed/merged.
+
+---
+
+## 11. Round-3 review + lint + coverage (steps 1–3 of the follow-up sequence)
+
+Push/PR (step 1) is blocked on GitHub auth in the agent environment (HTTPS
+has no credentials, `gh` is logged out, both SSH keys are deploy keys scoped
+to other repos); the branch is ready and a PR-body draft is maintained
+outside the repo. Lint/typecheck (step 2, commit `cf00efe`): ruff E/F/I
+clean on touched files and `mypy pyworldx/` (exact CI command) clean, using
+venv-installed ruff 0.17.7 / mypy 2.4.1 — pinned CI versions (ruff 0.3.7,
+mypy 1.20.0 per `poetry.lock`) not re-verified; new broad-except guards are
+deliberate (BLE001/S110 under latest ruff only), and mypy coverage of
+`data_pipeline/*` is vacuous by project override.
+
+Round-3 findings (two reviewers, approve-with-fixes, no blockers) fixed in:
+`7a79911` metadata str-paths/`:memory:`/delete API + config bytes;
+`c986251` publish compensation (snapshot/backup/restore), UUID temps,
+BaseException-safe cleanup, dotfile exclusion in parquet listing;
+`7120b85` duplicate-header detection, post-concat sentinel check, no
+reindex (bool preservation), duration threading, workbook close;
+`ca7b6d5` explicit-local-file errors, segment-scoped vintage;
+`2114721` streamed capped download, scheme check, userinfo scrubbing
+incl. exception text; `d4dd2c6` vintage match iteration, response close;
+`97ed27d`+`7a9f44b` test fidelity (multi-chunk/empty/mid-stream fakes,
+close tracking, root-skip, live sheet-set equality, log assertions).
+
+Coverage (step 3): measured with coverage.py 7.18 (venv-only), branch=True,
+offline default suite, custom rcfile sourcing only the touched modules:
+`config.py`, `imf_weo.py`, `metadata_db.py`, `parquet_store.py` are each
+**100% lines and branches** (423 statements, 138 branches, 0 missed).
+The repo-wide `.coverage-thresholds.json` gate (100% over `source =
+pyworldx`, `blockPRCreation: true`) is **not** claimed as met: it was not
+measured here and pre-existing gaps outside this branch remain — measuring
+repo-wide, adding a CI coverage step, or amending the thresholds is left
+as an explicit owner decision (thresholds file unchanged by this branch).
