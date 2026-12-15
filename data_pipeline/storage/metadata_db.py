@@ -64,8 +64,12 @@ def _connect(db_path: Path) -> sqlite3.Connection:
     """
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(db_path))
-    conn.executescript(_SCHEMA)
-    conn.commit()
+    try:
+        conn.executescript(_SCHEMA)
+        conn.commit()
+    except Exception:
+        conn.close()
+        raise
     return conn
 
 
@@ -87,18 +91,20 @@ def record_fetch(
 ) -> None:
     """Log a fetch operation to the metadata database."""
     conn = _connect(db_path)
-    conn.execute(
-        """
-        INSERT INTO fetch_log
-            (source_id, status, records_fetched, checksum_sha256,
-             fetched_at, error_message, cache_hit, duration_seconds)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (source_id, status, records, checksum, fetched_at,
-         error_message, int(cache_hit), duration),
-    )
-    conn.commit()
-    conn.close()
+    try:
+        conn.execute(
+            """
+            INSERT INTO fetch_log
+                (source_id, status, records_fetched, checksum_sha256,
+                 fetched_at, error_message, cache_hit, duration_seconds)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (source_id, status, records, checksum, fetched_at,
+             error_message, int(cache_hit), duration),
+        )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def record_source_version(
@@ -114,17 +120,19 @@ def record_source_version(
 ) -> None:
     """Record or update a source version in the metadata database."""
     conn = _connect(db_path)
-    conn.execute(
-        """
-        INSERT OR REPLACE INTO source_versions
-            (source_id, version, checksum_sha256, records_fetched,
-             fetched_at, url, format, notes)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (source_id, version, checksum, records, fetched_at, url, fmt, notes),
-    )
-    conn.commit()
-    conn.close()
+    try:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO source_versions
+                (source_id, version, checksum_sha256, records_fetched,
+                 fetched_at, url, format, notes)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (source_id, version, checksum, records, fetched_at, url, fmt, notes),
+        )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def record_transform(
@@ -140,28 +148,32 @@ def record_transform(
 ) -> None:
     """Log a transform operation to the metadata database."""
     conn = _connect(db_path)
-    conn.execute(
-        """
-        INSERT INTO transform_log
+    try:
+        conn.execute(
+            """
+            INSERT INTO transform_log
+                (transform_name, status, input_sources, output_entities,
+                 records_written, started_at, completed_at, error_message)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
             (transform_name, status, input_sources, output_entities,
-             records_written, started_at, completed_at, error_message)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (transform_name, status, input_sources, output_entities,
-         records_written, started_at, completed_at, error_message),
-    )
-    conn.commit()
-    conn.close()
+             records_written, started_at, completed_at, error_message),
+        )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def get_source_info(db_path: Path, source_id: str) -> Optional[dict[str, Any]]:
     """Get the latest version info for a source."""
     conn = _connect(db_path)
-    conn.row_factory = sqlite3.Row
-    row = conn.execute(
-        "SELECT * FROM source_versions WHERE source_id = ?", (source_id,)
-    ).fetchone()
-    conn.close()
+    try:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            "SELECT * FROM source_versions WHERE source_id = ?", (source_id,)
+        ).fetchone()
+    finally:
+        conn.close()
     if row is None:
         return None
     return dict(row)
@@ -170,9 +182,11 @@ def get_source_info(db_path: Path, source_id: str) -> Optional[dict[str, Any]]:
 def list_all_sources(db_path: Path) -> list[dict[str, Any]]:
     """List all sources with their latest version info."""
     conn = _connect(db_path)
-    conn.row_factory = sqlite3.Row
-    rows = conn.execute(
-        "SELECT * FROM source_versions ORDER BY source_id"
-    ).fetchall()
-    conn.close()
+    try:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            "SELECT * FROM source_versions ORDER BY source_id"
+        ).fetchall()
+    finally:
+        conn.close()
     return [dict(r) for r in rows]

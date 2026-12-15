@@ -10,7 +10,10 @@ original fetch error. Every public function must therefore ensure-init
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
+
+import pytest
 
 from data_pipeline.storage.metadata_db import (
     get_source_info,
@@ -22,18 +25,30 @@ from data_pipeline.storage.metadata_db import (
 )
 
 
+def _rows(db: Path, table: str) -> list[tuple]:
+    conn = sqlite3.connect(str(db))
+    try:
+        return conn.execute(f"SELECT * FROM {table}").fetchall()  # noqa: S608 - test-only table names
+    finally:
+        conn.close()
+
+
 class TestRecordFetchFreshDb:
-    def test_record_fetch_creates_table_on_fresh_db(self, tmp_path: Path):
+    def test_record_fetch_creates_table_on_fresh_db(self, tmp_path: Path) -> None:
         db = tmp_path / "metadata.db"
         record_fetch(db, "imf_weo", "error", error_message="404", duration=1.5)
-        # Table now exists and holds the row: a second write must also work.
         record_fetch(db, "imf_weo", "success", records=3)
+        rows = _rows(db, "fetch_log")
+        assert [r[2] for r in rows] == ["error", "success"]
+        assert rows[0][6] == "404"  # error_message column
 
-    def test_record_fetch_creates_missing_parent_dir(self, tmp_path: Path):
+    def test_record_fetch_creates_missing_parent_dir(self, tmp_path: Path) -> None:
         db = tmp_path / "nested" / "deeper" / "metadata.db"
         record_fetch(db, "imf_weo", "error", error_message="boom")
+        assert db.exists()
+        assert len(_rows(db, "fetch_log")) == 1
 
-    def test_record_fetch_is_visible_via_source_info_after_version(self, tmp_path: Path):
+    def test_record_source_version_visible_via_get_source_info(self, tmp_path: Path) -> None:
         db = tmp_path / "metadata.db"
         record_source_version(db, "imf", "WEO_Oct2026", checksum="abc", records=10)
         info = get_source_info(db, "imf")
@@ -43,31 +58,42 @@ class TestRecordFetchFreshDb:
 
 
 class TestOtherRecordFunctionsFreshDb:
-    def test_record_source_version_on_fresh_db(self, tmp_path: Path):
+    def test_record_source_version_on_fresh_db(self, tmp_path: Path) -> None:
         db = tmp_path / "metadata.db"
         record_source_version(db, "imf", "WEO_Oct2026", checksum="x", records=1)
+        rows = _rows(db, "source_versions")
+        assert len(rows) == 1 and rows[0][1] == "WEO_Oct2026"
 
-    def test_record_transform_on_fresh_db(self, tmp_path: Path):
+    def test_record_transform_on_fresh_db(self, tmp_path: Path) -> None:
         db = tmp_path / "metadata.db"
         record_transform(db, "imf_weo_parse", "ok", "imf_weo", "entities", records_written=2)
+        rows = _rows(db, "transform_log")
+        assert len(rows) == 1 and rows[0][1] == "imf_weo_parse" and rows[0][2] == "ok"
 
-    def test_get_source_info_on_fresh_db_returns_none(self, tmp_path: Path):
+    def test_get_source_info_on_fresh_db_returns_none(self, tmp_path: Path) -> None:
         db = tmp_path / "metadata.db"
         assert get_source_info(db, "missing") is None
 
-    def test_list_all_sources_on_fresh_db_returns_empty(self, tmp_path: Path):
+    def test_list_all_sources_on_fresh_db_returns_empty(self, tmp_path: Path) -> None:
         db = tmp_path / "metadata.db"
         assert list_all_sources(db) == []
 
+    def test_corrupt_db_raises_database_error(self, tmp_path: Path) -> None:
+        db = tmp_path / "corrupt.db"
+        db.write_bytes(b"not a sqlite database")
+        with pytest.raises(sqlite3.DatabaseError):
+            record_fetch(db, "imf_weo", "error", error_message="x")
+
 
 class TestInitDbCompatibility:
-    def test_init_db_is_idempotent(self, tmp_path: Path):
+    def test_init_db_is_idempotent(self, tmp_path: Path) -> None:
         db = tmp_path / "metadata.db"
         init_db(db)
         init_db(db)
         record_fetch(db, "imf_weo", "success", records=1)
+        assert len(_rows(db, "fetch_log")) == 1
 
-    def test_explicit_init_then_record_still_works(self, tmp_path: Path):
+    def test_explicit_init_then_record_still_works(self, tmp_path: Path) -> None:
         db = tmp_path / "metadata.db"
         init_db(db)
         record_fetch(db, "imf_weo", "error", error_message="x")
