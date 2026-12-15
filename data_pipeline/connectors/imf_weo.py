@@ -97,7 +97,13 @@ def _derive_vintage(url: str, sheet_names: list[str]) -> str:
         if abbr := _MONTH_ABBR.get(match.group(1).lower()):
             return f"WEO_{abbr}{match.group(2)}"
     for name in sheet_names:
-        if "weo" not in name.lower():
+        # Eligible titles carry WEO as its own token, or compactly before
+        # a month token (WEOOct2026); "Somewhere"-style substrings don't count.
+        if not re.search(
+            r"(?<![A-Za-z])WEO(?![A-Za-z])"
+            r"|(?<![A-Za-z])WEO[\s_.\-]*[A-Za-z]{3,9}[\s_.\-]*20\d{2}",
+            name, re.IGNORECASE,
+        ):
             continue
         candidates: list[tuple[int, str]] = []
         for match in _FULL_MONTH_YEAR_RE.finditer(name):
@@ -106,6 +112,7 @@ def _derive_vintage(url: str, sheet_names: list[str]) -> str:
         for match in _ABBR_YEAR_RE.finditer(name):
             if abbr := _MONTH_ABBR.get(match.group(1).lower()):
                 candidates.append((match.start(), f"WEO_{abbr}{match.group(2)}"))
+        candidates.sort(key=lambda c: c[0])
         if not candidates:
             continue
         for start, label in candidates:
@@ -407,6 +414,16 @@ def _process_weo_content(
                     f"found {list(df.columns)[:10]}.",
                     t0,
                 )
+            all_null_required = [
+                c for c in sorted(REQUIRED_COLUMNS) if df[c].isna().all()
+            ]
+            if all_null_required:
+                return _error_result(
+                    config, source_id,
+                    f"WEO data sheet {sheet!r} has all-null required "
+                    f"column(s) {all_null_required}.",
+                    t0,
+                )
             if not (set(df.columns) - REQUIRED_COLUMNS):
                 return _error_result(
                     config, source_id,
@@ -435,6 +452,13 @@ def _process_weo_content(
                 config, source_id,
                 f"WEO data is missing required column(s) after concat: "
                 f"{sorted(missing_required)}.",
+                t0,
+            )
+        if not (set(df.columns) - REQUIRED_COLUMNS - RESERVED_COLUMNS - {"sheet_name"}):
+            return _error_result(
+                config, source_id,
+                "WEO data has no data columns beyond the required "
+                "sentinels after concat.",
                 t0,
             )
     except Exception as e:

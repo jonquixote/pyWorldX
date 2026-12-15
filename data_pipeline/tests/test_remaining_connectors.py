@@ -533,6 +533,44 @@ class TestIMFWEOConnectorUnit:
         assert "required column" in (result.error_message or "")
         assert read_raw("imf_weo", config.raw_dir) is None
 
+    def test_one_sheet_all_null_sentinel_is_an_error(
+        self, tmp_path: Path
+    ) -> None:
+        null_sentinel = _sentinel_frame(1.0)
+        null_sentinel["DATASET"] = None
+        local = _write_workbook(tmp_path / "WEOOct2026all.xlsx", {
+            "Countries": null_sentinel,
+            "Country Groups": _sentinel_frame(2.0),
+            "Commodity Prices": _sentinel_frame(3.0),
+        })
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        result = fetch_imf_weo(config, local_file=local)
+        assert result.status == "error"
+        assert "all-null required" in (result.error_message or "")
+        assert "Countries" in (result.error_message or "")
+
+    def test_all_null_data_column_fails_post_concat_check(
+        self, tmp_path: Path
+    ) -> None:
+        frame = _sentinel_frame(None)  # sentinel ok, only data column null
+        local = _write_workbook(tmp_path / "WEOOct2026all.xlsx", {
+            "Countries": frame,
+            "Country Groups": frame,
+            "Commodity Prices": frame,
+        })
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+        from data_pipeline.storage.parquet_store import read_raw
+
+        result = fetch_imf_weo(config, local_file=local)
+        assert result.status == "error"
+        assert "no data columns" in (result.error_message or "")
+        assert read_raw("imf_weo", config.raw_dir) is None
+
     def test_sheet_only_bool_column_stays_bool(self, tmp_path: Path) -> None:
         countries = _sentinel_frame(1.0)
         countries["ONLY_BOOL"] = True
@@ -599,6 +637,11 @@ class TestIMFWEOConnectorUnit:
         assert _derive_vintage("https://x/WEOFoo2026.xlsx", ["October 2026 WEO"]) == "WEO_Oct2026"
         # Non-WEO sheet titles don't count as a release title.
         assert _derive_vintage("https://x/download.xlsx", ["May 2026 data"]) == "WEO_unknown"
+        # Document order, not full-month-first grouping, decides fallback.
+        assert _derive_vintage(
+            "https://x/download.xlsx",
+            ["Oct2026 outlook and January 2020 archive edition of the WEO publication"],
+        ) == "WEO_Oct2026"
         # Five-digit year and mid-word WEO don't match.
         assert _derive_vintage("https://x/WEOJan20265.xlsx", []) == "WEO_unknown"
         assert _derive_vintage("https://x/NOTWEOOct2026.xlsx", []) == "WEO_unknown"
