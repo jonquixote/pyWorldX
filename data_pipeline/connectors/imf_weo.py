@@ -24,6 +24,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
+from urllib.parse import unquote, urlparse
 
 import pandas as pd
 import requests  # type: ignore[import-untyped]
@@ -58,7 +59,9 @@ _FULL_MONTH_YEAR_RE = re.compile(
     re.IGNORECASE,
 )
 _ABBR_YEAR_RE = re.compile(r"\b([A-Za-z]{3,9})[\s_-]?(20\d{2})\b", re.IGNORECASE)
-_FILENAME_VINTAGE_RE = re.compile(r"WEO[\s_-]?([A-Za-z]{3,9})\.?(20\d{2})", re.IGNORECASE)
+_FILENAME_VINTAGE_RE = re.compile(
+    r"WEO[\s_.\-]*([A-Za-z]{3,9})[\s_.\-]*(20\d{2})", re.IGNORECASE
+)
 
 
 def _derive_vintage(url: str, sheet_names: list[str]) -> str:
@@ -69,10 +72,18 @@ def _derive_vintage(url: str, sheet_names: list[str]) -> str:
     month/year in a sheet title (e.g. the cover sheet ``October 2026 WEO``);
     else ``WEO_unknown`` (callers record that provenance gap in notes).
     """
-    match = _FILENAME_VINTAGE_RE.search(url)
+    # Filename only: searching the whole URL would let the hostname, an
+    # earlier path segment, or a query parameter win over the actual file.
+    try:
+        segment = unquote(urlparse(url).path).rsplit("/", 1)[-1]
+    except ValueError:
+        segment = url
+    match = _FILENAME_VINTAGE_RE.search(segment)
     if match and (abbr := _MONTH_ABBR.get(match.group(1).lower())):
         return f"WEO_{abbr}{match.group(2)}"
     for name in sheet_names:
+        if "weo" not in name.lower():
+            continue
         match = _FULL_MONTH_YEAR_RE.search(name)
         if match:
             return f"WEO_{_MONTH_ABBR[match.group(1).lower()]}{match.group(2)}"
@@ -145,9 +156,18 @@ def fetch_imf_weo(
     source_id = "imf_weo"
     t0 = time.time()
 
-    # Try local file first
-    if local_file and local_file.is_file():
-        return _process_weo_file(config, local_file)
+    # Try local file first. An explicitly-passed local path that is
+    # missing/not a regular file is a clear local error — never a
+    # silent fallthrough to a network download.
+    if local_file is not None:
+        local_path = Path(local_file)
+        if not local_path.is_file():
+            return _error_result(
+                config, source_id,
+                f"Local WEO file not found or not a regular file: {local_path}",
+                t0,
+            )
+        return _process_weo_file(config, local_path, t0)
 
     # Auto-download from the configured URL (no release URL in logic).
     url = (getattr(config, "imf_weo_url", None) or "").strip()
@@ -190,7 +210,9 @@ def fetch_imf_weo(
     return _process_weo_content(config, content, sha, False, url)
 
 
-def _process_weo_file(config: PipelineConfig, local_file: Path) -> FetchResult:
+def _process_weo_file(
+    config: PipelineConfig, local_file: Path, t0: float
+) -> FetchResult:
     try:
         with open(local_file, "rb") as f:
             content = f.read()
@@ -198,7 +220,7 @@ def _process_weo_file(config: PipelineConfig, local_file: Path) -> FetchResult:
         return _error_result(
             config, "imf_weo",
             f"Could not read local WEO file {local_file}: {e}",
-            time.time(),
+            t0,
         )
     sha = hashlib.sha256(content).hexdigest()
     return _process_weo_content(config, content, sha, False, str(local_file))

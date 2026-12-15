@@ -449,8 +449,20 @@ class TestIMFWEOConnectorUnit:
 
         assert _derive_vintage("https://x/WEOOct2026all.xlsx", []) == "WEO_Oct2026"
         assert _derive_vintage("https://x/WEO_Oct2026all.xlsx", []) == "WEO_Oct2026"
+        assert _derive_vintage("https://x/WEO-Oct-2026.xlsx", []) == "WEO_Oct2026"
+        assert _derive_vintage("https://x/WEO.Oct2026all.xlsx", []) == "WEO_Oct2026"
+        assert _derive_vintage("https://x/WEO%20Oct2026.xlsx", []) == "WEO_Oct2026"
         assert _derive_vintage("https://x/download.xlsx", ["October 2026 WEO"]) == "WEO_Oct2026"
+        assert _derive_vintage("https://x/download.xlsx", ["Oct2026 WEO"]) == "WEO_Oct2026"
         assert _derive_vintage("https://x/download.xlsx", ["Countries"]) == "WEO_unknown"
+        # Only the final path segment counts (not hostname/query/earlier dirs).
+        assert _derive_vintage("https://weooct2026.example/download.xlsx", []) == "WEO_unknown"
+        assert _derive_vintage("https://x/WEOApr2020/WEOOct2026all.xlsx", []) == "WEO_Oct2026"
+        assert _derive_vintage("https://x/dl?next=WEOJan2019x.xlsx", []) == "WEO_unknown"
+        # Invalid month in filename falls through to the sheet-title fallback.
+        assert _derive_vintage("https://x/WEOFoo2026.xlsx", ["October 2026 WEO"]) == "WEO_Oct2026"
+        # Non-WEO sheet titles don't count as a release title.
+        assert _derive_vintage("https://x/download.xlsx", ["May 2026 data"]) == "WEO_unknown"
 
     def test_non_excel_download_is_an_error_and_is_logged(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -468,6 +480,44 @@ class TestIMFWEOConnectorUnit:
         assert "not a valid Excel" in (result.error_message or "")
         rows = _fetch_log_rows(config.metadata_db)
         assert len(rows) == 1 and rows[0][1] == "error"
+
+    def test_explicit_local_file_missing_or_directory_is_an_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def fail_get(url: str, timeout: Optional[int] = None) -> None:
+            raise AssertionError("network must not be called for a bad local path")
+
+        monkeypatch.setattr("data_pipeline.connectors.imf_weo.requests.get", fail_get)
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        for bad_path in (tmp_path / "does-not-exist.xlsx", tmp_path):
+            result = fetch_imf_weo(config, local_file=bad_path)
+            assert result.status == "error"
+            assert "not a regular file" in (result.error_message or "")
+            assert str(bad_path) in (result.error_message or "")
+
+    def test_local_file_str_path_and_unreadable_file(
+        self, tmp_path: Path
+    ) -> None:
+        local = tmp_path / "WEOOct2026all.xlsx"
+        local.write_bytes(_make_weo_xlsx())
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        # A plain str path is coerced to Path.
+        ok = fetch_imf_weo(config, local_file=str(local))  # type: ignore[arg-type]
+        assert ok.status == "success"
+
+        local.chmod(0o000)
+        try:
+            result = fetch_imf_weo(config, local_file=local)
+        finally:
+            local.chmod(0o644)
+        assert result.status == "error"
+        assert "Could not read local WEO file" in (result.error_message or "")
 
     def test_metadata_failure_publishes_no_parquet(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
