@@ -39,6 +39,8 @@ from data_pipeline.storage.parquet_store import write_raw
 # sheet of that workbook is a cover/title sheet and must never be read as data.
 DATA_SHEETS = ("Countries", "Country Groups", "Commodity Prices")
 
+MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024  # 100 MB safety cap on the xlsx download
+
 # Header sentinels every data sheet must carry, and column names this
 # connector assigns itself (a sheet carrying its own would be overwritten).
 REQUIRED_COLUMNS = {"DATASET", "SERIES_CODE", "COUNTRY.ID"}
@@ -127,6 +129,21 @@ def _is_null(value: object) -> bool:
         return False
 
 
+def _public_url(url: str) -> str:
+    """URL safe for logs/records: userinfo (``user:pass@``) stripped."""
+    try:
+        parsed = urlparse(url)
+        if not parsed.netloc:
+            return url
+        host = parsed.hostname or ""
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        netloc = f"{host}:{parsed.port}" if parsed.port else host
+        return parsed._replace(netloc=netloc).geturl()
+    except (ValueError, AttributeError):
+        return url
+
+
 def _error_result(
     config: PipelineConfig, source_id: str, message: str, t0: float,
 ) -> FetchResult:
@@ -179,35 +196,68 @@ def fetch_imf_weo(
             t0,
         )
 
-    try:
-        r = requests.get(url, timeout=120)
-        r.raise_for_status()
-    except requests.HTTPError as e:
-        status = e.response.status_code if e.response is not None else "unknown"
+    public_url = _public_url(url)
+    if urlparse(url).scheme.lower() not in {"http", "https"}:
         return _error_result(
             config, source_id,
-            f"IMF WEO download failed with HTTP {status} for {url}: {e}",
-            t0,
-        )
-    except requests.RequestException as e:
-        return _error_result(
-            config, source_id,
-            f"IMF WEO download failed for {url}: {e}",
+            f"IMF WEO download URL must use http(s): {public_url}",
             t0,
         )
 
-    content = r.content
+    try:
+        r = requests.get(url, timeout=120, stream=True)
+        r.raise_for_status()
+    except requests.HTTPError as e:
+        status = (
+            getattr(e.response, "status_code", "unknown")
+            if e.response is not None else "unknown"
+        )
+        return _error_result(
+            config, source_id,
+            f"IMF WEO download failed with HTTP {status} for {public_url}: {e}",
+            t0,
+        )
+    except (requests.RequestException, ValueError) as e:
+        return _error_result(
+            config, source_id,
+            f"IMF WEO download failed for {public_url}: {e}",
+            t0,
+        )
+
+    # Stream with a size cap: the workbook is ~5 MB; never materialise an
+    # unbounded response body from a (mis)configured endpoint.
+    chunks: list[bytes] = []
+    total = 0
+    try:
+        for chunk in r.iter_content(chunk_size=1024 * 1024):
+            if not chunk:
+                continue
+            total += len(chunk)
+            if total > MAX_DOWNLOAD_BYTES:
+                return _error_result(
+                    config, source_id,
+                    f"IMF WEO download from {public_url} exceeds the "
+                    f"{MAX_DOWNLOAD_BYTES}-byte size limit.",
+                    t0,
+                )
+            chunks.append(chunk)
+    except (requests.RequestException, ValueError) as e:
+        return _error_result(
+            config, source_id,
+            f"IMF WEO download failed for {public_url}: {e}",
+            t0,
+        )
+    content = b"".join(chunks)
 
     # Verify it's actually an Excel file
     if content[:4] != b'PK\x03\x04':
         return _error_result(
             config, source_id,
-            f"Downloaded file from {url} is not a valid Excel file.",
+            f"Downloaded file from {public_url} is not a valid Excel file.",
             t0,
         )
 
-    sha = hashlib.sha256(content).hexdigest()
-    return _process_weo_content(config, content, sha, False, url)
+    return _process_weo_content(config, content, public_url)
 
 
 def _process_weo_file(
@@ -222,20 +272,18 @@ def _process_weo_file(
             f"Could not read local WEO file {local_file}: {e}",
             t0,
         )
-    sha = hashlib.sha256(content).hexdigest()
-    return _process_weo_content(config, content, sha, False, str(local_file))
+    return _process_weo_content(config, content, str(local_file))
 
 
 def _process_weo_content(
     config: PipelineConfig,
     content: bytes,
-    sha: str,
-    cache_hit: bool,
     url: str,
 ) -> FetchResult:
     source_id = "imf_weo"
     t0 = time.time()
-    checksum = sha or hashlib.sha256(content).hexdigest()
+    # Always recompute: never trust a caller-supplied checksum.
+    checksum = hashlib.sha256(content).hexdigest()
 
     # Parse Excel — select data sheets by name; never read the cover sheet.
     try:
@@ -336,7 +384,7 @@ def _process_weo_content(
         record_fetch(
             config.metadata_db, source_id, "success",
             records=records, checksum=checksum,
-            cache_hit=cache_hit, duration=duration,
+            cache_hit=False, duration=duration,
         )
         os.replace(tmp_path, final_path)
     except Exception as e:
@@ -350,5 +398,5 @@ def _process_weo_content(
     return FetchResult(
         source_id=source_id, status="success",
         records_fetched=records, checksum_sha256=checksum,
-        cache_hit=cache_hit, source_version=vintage,
+        cache_hit=False, source_version=vintage,
     )

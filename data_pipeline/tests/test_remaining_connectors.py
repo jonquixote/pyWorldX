@@ -141,6 +141,9 @@ class _FakeResponse:
     def raise_for_status(self) -> None:
         pass
 
+    def iter_content(self, chunk_size: int = 8192):
+        yield self.content
+
 
 class _Fake404Response:
     status_code = 404
@@ -185,7 +188,7 @@ class TestIMFWEOConnectorUnit:
         content = _make_weo_xlsx()
         seen: dict[str, str] = {}
 
-        def fake_get(url: str, timeout: Optional[int] = None) -> _FakeResponse:
+        def fake_get(url: str, timeout: Optional[int] = None, stream: bool = False) -> _FakeResponse:
             seen["url"] = url
             return _FakeResponse(content)
 
@@ -238,7 +241,7 @@ class TestIMFWEOConnectorUnit:
     ) -> None:
         url = "https://example.test/WEOOct2026all.xlsx"
 
-        def fake_get(u: str, timeout: Optional[int] = None) -> _Fake404Response:
+        def fake_get(u: str, timeout: Optional[int] = None, stream: bool = False) -> _Fake404Response:
             return _Fake404Response(u)
 
         monkeypatch.setattr("data_pipeline.connectors.imf_weo.requests.get", fake_get)
@@ -261,7 +264,7 @@ class TestIMFWEOConnectorUnit:
         monkeypatch.setenv("IMF_WEO_URL", "https://example.test/env/WEOOct2026all.xlsx")
         seen: dict[str, str] = {}
 
-        def fake_get(url: str, timeout: Optional[int] = None) -> _FakeResponse:
+        def fake_get(url: str, timeout: Optional[int] = None, stream: bool = False) -> _FakeResponse:
             seen["url"] = url
             return _FakeResponse(_make_weo_xlsx())
 
@@ -310,7 +313,7 @@ class TestIMFWEOConnectorUnit:
         # Explicit "" must beat the env var (presence-based precedence).
         monkeypatch.setenv("IMF_WEO_URL", "https://env.example/WEOApr2027all.xlsx")
 
-        def fail_get(url: str, timeout: Optional[int] = None) -> None:  # pragma: no cover
+        def fail_get(url: str, timeout: Optional[int] = None, stream: bool = False) -> None:  # pragma: no cover
             raise AssertionError("network must not be called when no URL is configured")
 
         monkeypatch.setattr("data_pipeline.connectors.imf_weo.requests.get", fail_get)
@@ -469,7 +472,7 @@ class TestIMFWEOConnectorUnit:
     ) -> None:
         monkeypatch.setattr(
             "data_pipeline.connectors.imf_weo.requests.get",
-            lambda url, timeout=None: _FakeResponse(b"<html>not excel</html>"),
+            lambda url, timeout=None, stream=True: _FakeResponse(b"<html>not excel</html>"),
         )
         config = _imf_config(tmp_path)
 
@@ -582,7 +585,7 @@ class TestIMFWEOConnectorUnit:
         corrupt.write_bytes(b"not a database")
         monkeypatch.setattr(
             "data_pipeline.connectors.imf_weo.requests.get",
-            lambda url, timeout=None: _Fake404Response(url),
+            lambda url, timeout=None, stream=True: _Fake404Response(url),
         )
         config = PipelineConfig(
             raw_dir=tmp_path / "raw",
@@ -598,10 +601,64 @@ class TestIMFWEOConnectorUnit:
         assert result.status == "error"
         assert "HTTP 404" in (result.error_message or "")
 
+    def test_oversize_download_is_rejected(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            "data_pipeline.connectors.imf_weo.MAX_DOWNLOAD_BYTES", 10
+        )
+        monkeypatch.setattr(
+            "data_pipeline.connectors.imf_weo.requests.get",
+            lambda url, timeout=None, stream=True: _FakeResponse(_make_weo_xlsx()),
+        )
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        result = fetch_imf_weo(config)
+        assert result.status == "error"
+        assert "size limit" in (result.error_message or "")
+        assert len(_fetch_log_rows(config.metadata_db)) == 1
+
+    def test_non_http_scheme_is_rejected_without_network(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def fail_get(url: str, timeout: Optional[int] = None, stream: bool = False) -> None:
+            raise AssertionError("network must not be called for a bad scheme")
+
+        monkeypatch.setattr("data_pipeline.connectors.imf_weo.requests.get", fail_get)
+        config = _imf_config(tmp_path, url="ftp://example.test/WEOOct2026all.xlsx")
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        result = fetch_imf_weo(config)
+        assert result.status == "error"
+        assert "http(s)" in (result.error_message or "")
+
+    def test_url_userinfo_is_not_logged_or_recorded(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            "data_pipeline.connectors.imf_weo.requests.get",
+            lambda url, timeout=None, stream=True: _Fake404Response(url),
+        )
+        config = _imf_config(
+            tmp_path, url="https://user:secret@example.test/WEOOct2026all.xlsx"
+        )
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        result = fetch_imf_weo(config)
+        assert result.status == "error"
+        assert "secret" not in (result.error_message or "")
+        assert "example.test" in (result.error_message or "")
+        rows = _fetch_log_rows(config.metadata_db)
+        assert rows and "secret" not in (rows[0][2] or "")
+
     def test_timeout_returns_clear_error_and_logs(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        def fake_get(url: str, timeout: Optional[int] = None) -> None:
+        def fake_get(url: str, timeout: Optional[int] = None, stream: bool = False) -> None:
             raise requests.Timeout("timed out")
 
         monkeypatch.setattr("data_pipeline.connectors.imf_weo.requests.get", fake_get)
@@ -618,7 +675,7 @@ class TestIMFWEOConnectorUnit:
     def test_http_error_without_response_reports_unknown_status(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        def fake_get(url: str, timeout: Optional[int] = None) -> None:
+        def fake_get(url: str, timeout: Optional[int] = None, stream: bool = False) -> None:
             raise requests.HTTPError("boom")
 
         monkeypatch.setattr("data_pipeline.connectors.imf_weo.requests.get", fake_get)
@@ -635,7 +692,7 @@ class TestIMFWEOConnectorUnit:
     ) -> None:
         monkeypatch.setattr(
             "data_pipeline.connectors.imf_weo.requests.get",
-            lambda url, timeout=None: _FakeResponse(b"PK\x03\x04garbage"),
+            lambda url, timeout=None, stream=True: _FakeResponse(b"PK\x03\x04garbage"),
         )
         config = _imf_config(tmp_path)
 
@@ -663,7 +720,7 @@ class TestIMFWEOConnectorUnit:
     ) -> None:
         monkeypatch.setattr(
             "data_pipeline.connectors.imf_weo.requests.get",
-            lambda url, timeout=None: _FakeResponse(_make_weo_xlsx()),
+            lambda url, timeout=None, stream=True: _FakeResponse(_make_weo_xlsx()),
         )
         config = _imf_config(tmp_path, url="https://example.test/download.xlsx")
 
