@@ -476,14 +476,9 @@ def _process_weo_content(
         frames = [f.dropna(axis=1, how="all") for f in frames]
         df = pd.concat(frames, ignore_index=True, sort=False)
         df = _stringify_mixed_columns(df)
-        missing_required = REQUIRED_COLUMNS - set(df.columns)
-        if missing_required:
-            return _error_result(
-                config, source_id,
-                f"WEO data is missing required column(s) after concat: "
-                f"{sorted(missing_required)}.",
-                t0,
-            )
+        # (Required sentinels cannot vanish here: per-sheet checks above
+        # reject missing/all-null sentinels, and dropna(how="all") only
+        # drops columns that are entirely null in a frame.)
         if not (set(df.columns) - REQUIRED_COLUMNS - RESERVED_COLUMNS - {"sheet_name"}):
             return _error_result(
                 config, source_id,

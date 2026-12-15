@@ -516,7 +516,7 @@ class TestIMFWEOConnectorUnit:
         assert result.status == "error"
         assert "no data columns" in (result.error_message or "")
 
-    def test_all_null_sentinels_fail_post_concat_check(
+    def test_all_null_sentinels_is_an_error(
         self, tmp_path: Path
     ) -> None:
         frame = pd.DataFrame(
