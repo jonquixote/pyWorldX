@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Optional
 from urllib.parse import unquote, urlparse
 
+import numpy as np
 import pandas as pd
 import requests  # type: ignore[import-untyped]
 
@@ -121,7 +122,7 @@ def _stringify_mixed_columns(df: pd.DataFrame) -> pd.DataFrame:
         has_text = present.map(lambda v: isinstance(v, str)).any()
         has_other = present.map(lambda v: not isinstance(v, str)).any()
         has_non_scalar = present.map(
-            lambda v: isinstance(v, (list, dict, set, tuple))
+            lambda v: isinstance(v, (list, dict, set, tuple, np.ndarray))
         ).any()
         if (has_text and has_other) or has_non_scalar:
             df.isetitem(i, series.map(lambda v: None if _is_null(v) else str(v)))
@@ -264,7 +265,7 @@ def fetch_imf_weo(
             t0,
         )
 
-    return _process_weo_content(config, content, public_url)
+    return _process_weo_content(config, content, public_url, t0)
 
 
 def _process_weo_file(
@@ -279,20 +280,30 @@ def _process_weo_file(
             f"Could not read local WEO file {local_file}: {e}",
             t0,
         )
-    return _process_weo_content(config, content, str(local_file))
+    if len(content) > MAX_DOWNLOAD_BYTES:
+        return _error_result(
+            config, "imf_weo",
+            f"Local WEO file {local_file} exceeds the "
+            f"{MAX_DOWNLOAD_BYTES}-byte size limit.",
+            t0,
+        )
+    return _process_weo_content(config, content, str(local_file), t0)
 
 
 def _process_weo_content(
     config: PipelineConfig,
     content: bytes,
     url: str,
+    t0: float | None = None,
 ) -> FetchResult:
     source_id = "imf_weo"
-    t0 = time.time()
+    if t0 is None:
+        t0 = time.time()
     # Always recompute: never trust a caller-supplied checksum.
     checksum = hashlib.sha256(content).hexdigest()
 
     # Parse Excel — select data sheets by name; never read the cover sheet.
+    workbook = None
     try:
         workbook = pd.ExcelFile(io.BytesIO(content))
         sheet_names = workbook.sheet_names
@@ -317,9 +328,17 @@ def _process_weo_content(
             # Normalise header labels to str: Excel header cells are typed,
             # so one sheet may use int years (2025) and another strings
             # ("2025"); concat would then emit duplicate parquet fields
-            # that read_raw cannot read back. str() preserves pandas'
-            # duplicate mangling (2025, 2025.1).
+            # that read_raw cannot read back. Duplicates WITHIN a sheet
+            # after str() (2025 and "2025" side by side) are a parse error.
             df.columns = [str(c) for c in df.columns]
+            if df.columns.duplicated().any():
+                dups = sorted({c for c in df.columns if list(df.columns).count(c) > 1})
+                return _error_result(
+                    config, source_id,
+                    f"WEO data sheet {sheet!r} has duplicate column "
+                    f"label(s) after normalisation: {dups}.",
+                    t0,
+                )
             reserved = RESERVED_COLUMNS & set(df.columns)
             if reserved:
                 return _error_result(
@@ -337,6 +356,13 @@ def _process_weo_content(
                     f"found {list(df.columns)[:10]}.",
                     t0,
                 )
+            if not (set(df.columns) - REQUIRED_COLUMNS):
+                return _error_result(
+                    config, source_id,
+                    f"WEO data sheet {sheet!r} has no data columns "
+                    f"beyond the required sentinels {sorted(REQUIRED_COLUMNS)}.",
+                    t0,
+                )
             df = df.copy()
             df["sheet_name"] = sheet
             frames.append(df)
@@ -346,18 +372,30 @@ def _process_weo_content(
         # Concat below unions them (missing entries become null); the
         # sentinel-column check above guards against a shifted header row.
         # Drop per-frame all-NA columns before concat (deprecated pandas
-        # behaviour otherwise) and align to the union of columns explicitly.
+        # behaviour otherwise). No explicit reindex: concat unions columns
+        # itself, and reindexing would upcast sheet-only bool columns to
+        # float (True -> 1.0).
         frames = [f.dropna(axis=1, how="all") for f in frames]
-        all_cols = list(dict.fromkeys(c for f in frames for c in f.columns))
-        frames = [f.reindex(columns=all_cols) for f in frames]
         df = pd.concat(frames, ignore_index=True, sort=False)
         df = _stringify_mixed_columns(df)
+        missing_required = REQUIRED_COLUMNS - set(df.columns)
+        if missing_required:
+            return _error_result(
+                config, source_id,
+                f"WEO data is missing required column(s) after concat: "
+                f"{sorted(missing_required)}.",
+                t0,
+            )
     except Exception as e:
         return _error_result(
             config, source_id,
             f"Could not parse WEO file: {e}",
             t0,
         )
+    finally:
+        if workbook is not None:
+            with suppress(Exception):
+                workbook.close()
 
     df["source_id"] = source_id
     df["source_variable"] = "imf_weo"

@@ -450,6 +450,87 @@ class TestIMFWEOConnectorUnit:
         assert result.status == "error"
         assert "reserved" in (result.error_message or "")
 
+    def test_duplicate_headers_after_normalisation_is_an_error(
+        self, tmp_path: Path
+    ) -> None:
+        dup = pd.DataFrame(
+            [["ds", "sc", "cid", 1.0, 2.0]],
+            columns=["DATASET", "SERIES_CODE", "COUNTRY.ID", 2025, "2025"],
+        )
+        local = _write_workbook(tmp_path / "WEOOct2026all.xlsx", {
+            "Countries": dup,
+            "Country Groups": _sentinel_frame(2.0),
+            "Commodity Prices": _sentinel_frame(3.0),
+        })
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        result = fetch_imf_weo(config, local_file=local)
+        assert result.status == "error"
+        assert "duplicate" in (result.error_message or "")
+        assert "Countries" in (result.error_message or "")
+
+    def test_sentinel_only_sheet_is_an_error(self, tmp_path: Path) -> None:
+        only = pd.DataFrame(
+            [["ds", "sc", "cid"]],
+            columns=["DATASET", "SERIES_CODE", "COUNTRY.ID"],
+        )
+        local = _write_workbook(tmp_path / "WEOOct2026all.xlsx", {
+            "Countries": only,
+            "Country Groups": only,
+            "Commodity Prices": only,
+        })
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        result = fetch_imf_weo(config, local_file=local)
+        assert result.status == "error"
+        assert "no data columns" in (result.error_message or "")
+
+    def test_all_null_sentinels_fail_post_concat_check(
+        self, tmp_path: Path
+    ) -> None:
+        frame = pd.DataFrame(
+            [[None, None, None, 1.0]],
+            columns=["DATASET", "SERIES_CODE", "COUNTRY.ID", "2025"],
+        )
+        local = _write_workbook(tmp_path / "WEOOct2026all.xlsx", {
+            "Countries": frame,
+            "Country Groups": frame,
+            "Commodity Prices": frame,
+        })
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+        from data_pipeline.storage.parquet_store import read_raw
+
+        result = fetch_imf_weo(config, local_file=local)
+        assert result.status == "error"
+        assert "required column" in (result.error_message or "")
+        assert read_raw("imf_weo", config.raw_dir) is None
+
+    def test_sheet_only_bool_column_stays_bool(self, tmp_path: Path) -> None:
+        countries = _sentinel_frame(1.0)
+        countries["ONLY_BOOL"] = True
+        local = _write_workbook(tmp_path / "WEOOct2026all.xlsx", {
+            "Countries": countries,
+            "Country Groups": _sentinel_frame(2.0),
+            "Commodity Prices": _sentinel_frame(3.0),
+        })
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+        from data_pipeline.storage.parquet_store import read_raw
+
+        result = fetch_imf_weo(config, local_file=local)
+        assert result.status == "success"
+        df = read_raw("imf_weo", config.raw_dir)
+        assert df is not None
+        assert df["ONLY_BOOL"].iloc[0] == True  # noqa: E712 - bool identity/value
+        assert df["ONLY_BOOL"].isna().sum() == 2
+
     def test_stringify_mixed_columns_handles_list_and_na(self) -> None:
         from data_pipeline.connectors.imf_weo import _stringify_mixed_columns
 
@@ -461,6 +542,13 @@ class TestIMFWEOConnectorUnit:
             pd.DataFrame({"c": pd.Series([[1, 2], ["a"]], dtype=object)})
         )
         assert lists["c"].tolist() == ["[1, 2]", "['a']"]
+        # ndarray cells count as non-scalar too.
+        import numpy as np
+
+        arrays = _stringify_mixed_columns(
+            pd.DataFrame({"c": pd.Series([np.array([1, 2]), "x"], dtype=object)})
+        )
+        assert arrays["c"].tolist() == ["[1 2]", "x"]
         # Duplicate labels: conversion is positional, columns don't bleed.
         dup = pd.DataFrame(
             [[2025, 2025], ["FY2025/26", 999]], columns=["c", "c"]
