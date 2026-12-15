@@ -246,6 +246,7 @@ class TestEdgarOffline:
             "Content:", "Emissions by country and main source category",
             None, None, None, None,
         ]
+        rows[2][0] = "Name"  # preamble cell must not hijack header detection
         rows.append(cols)
         rows.append(["Non-Annex_I", "Rest Central America", "ABW", "Aruba", "CO2", 25.0])
         rows.append(["Non-Annex_I", "India +", "AFG", "Afghanistan", "CO2", 1732.0])
@@ -304,6 +305,25 @@ class TestEdgarOffline:
         assert result.status == "error"
         assert "Unknown gas" in (result.error_message or "")
 
+    def test_bad_zip_with_corrupt_db_still_returns_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _fake_cache(monkeypatch, "edgar", b"not a zip")
+        corrupt = tmp_path / "corrupt.db"
+        corrupt.write_bytes(b"not a database")
+        config = PipelineConfig(
+            raw_dir=tmp_path / "raw",
+            aligned_dir=tmp_path / "aligned",
+            cache_dir=tmp_path / "cache",
+            metadata_db=corrupt,
+            imf_weo_url="https://example.test/x.xlsx",
+        )
+        from data_pipeline.connectors.edgar import fetch_edgar
+
+        result = fetch_edgar(config, gas="co2")  # must not raise DatabaseError
+        assert result.status == "error"
+        assert "Could not parse" in (result.error_message or "")
+
     def test_bad_zip_is_error(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         _fake_cache(monkeypatch, "edgar", b"not a zip")
         from data_pipeline.connectors.edgar import fetch_edgar
@@ -354,6 +374,47 @@ class TestIhmeHmdOffline:
             ("Bangladesh", 2020, 1.0), ("Bangladesh", 2021, 2.0),
             ("Maldives", 2020, 3.0), ("Maldives", 2021, 4.0),
         }
+
+    def test_ihme_unknown_entity_ids_fall_back_to_str(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def fake_get(url: str, timeout: object = None) -> _FakeResponse:
+            if url.endswith(".metadata.json"):
+                return _FakeResponse({"dimensions": {"entities": {"values": [
+                    {"id": 28, "name": "Bangladesh", "code": "BGD"},
+                ]}}})
+            return _FakeResponse({
+                "values": [1.0, 2.0], "years": [2020, 2020], "entities": [28, 999],
+            })
+
+        monkeypatch.setattr("data_pipeline.connectors.ihme_gbd.requests.get", fake_get)
+        from data_pipeline.connectors.ihme_gbd import fetch_ihme_gbd
+
+        result = fetch_ihme_gbd(_config(tmp_path), indicator="dalys")
+        assert result.status == "success"  # mixed str/int labels must not crash write
+        df = read_raw("ihme_gbd_dalys", tmp_path / "raw")
+        assert df is not None and set(df["entity"]) == {"Bangladesh", "999"}
+
+    def test_ihme_bad_metadata_degrades_to_ids(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class _Meta404(_FakeResponse):
+            def raise_for_status(self) -> None:
+                raise requests.HTTPError("404", response=None)
+
+        def fake_get(url: str, timeout: object = None) -> _FakeResponse:
+            if url.endswith(".metadata.json"):
+                return _Meta404()
+            return _FakeResponse(_owid_indicator_payload())
+
+        monkeypatch.setattr("data_pipeline.connectors.ihme_gbd.requests.get", fake_get)
+        from data_pipeline.connectors.ihme_gbd import fetch_ihme_gbd
+
+        result = fetch_ihme_gbd(_config(tmp_path), indicator="dalys")
+        assert result.status == "success"
+        assert result.records_fetched == 4
+        df = read_raw("ihme_gbd_dalys", tmp_path / "raw")
+        assert df is not None and set(df["entity"]) == {"28", "211"}
 
     def test_ihme_unknown_indicator_no_network(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

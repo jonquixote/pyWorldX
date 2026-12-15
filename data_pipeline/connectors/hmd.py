@@ -18,10 +18,10 @@ import pandas as pd
 import requests  # type: ignore[import-untyped]
 
 from data_pipeline.config import PipelineConfig
+from data_pipeline.connectors.owid import fetch_owid_indicator_points
 from data_pipeline.schema import FetchResult
 from data_pipeline.storage.metadata_db import init_db, record_fetch, record_source_version
 from data_pipeline.storage.parquet_store import write_raw
-
 
 # OWID indicators sourced from HMD data
 INDICATORS = {
@@ -47,19 +47,7 @@ def fetch_hmd(
     t0 = time.time()
 
     try:
-        r = requests.get(url, timeout=60)
-        r.raise_for_status()
-        data = r.json()
-        # Entity IDs in the data payload are ints; names live in metadata.
-        meta_r = requests.get(
-            f"https://api.ourworldindata.org/v1/indicators/{indicator_id}.metadata.json",
-            timeout=60,
-        )
-        meta_r.raise_for_status()
-        entity_names = {
-            v["id"]: v.get("name", str(v["id"]))
-            for v in meta_r.json().get("dimensions", {}).get("entities", {}).get("values", [])
-        }
+        records = fetch_owid_indicator_points(indicator_id)
     except (requests.RequestException, ValueError) as e:
         duration = time.time() - t0
         record_fetch(
@@ -71,27 +59,11 @@ def fetch_hmd(
             error_message=str(e), cache_hit=False,
         )
 
-    # Parse OWID data format: {values, years, entities}
-    values = data.get("values", [])
-    years = data.get("years", [])
-    entities = data.get("entities", [])
-
-    if not values or not years or not entities:
+    if not records:
         return FetchResult(
             source_id=source_id, status="skipped",
             error_message="No data in OWID response.",
         )
-
-    # Real OWID payloads are parallel arrays (values/years/entities equal
-    # length, entities are int IDs, years repeat per entity).
-    records = [
-        {
-            "entity": entity_names.get(ent, ent) if isinstance(ent, int) else ent,
-            "year": year,
-            "value": val,
-        }
-        for val, year, ent in zip(values, years, entities)
-    ]
 
     df = pd.DataFrame(records)
     df["source_id"] = source_id
