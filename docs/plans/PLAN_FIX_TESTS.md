@@ -445,3 +445,33 @@ pyworldx`, `blockPRCreation: true`) is **not** claimed as met: it was not
 measured here and pre-existing gaps outside this branch remain — measuring
 repo-wide, adding a CI coverage step, or amending the thresholds is left
 as an explicit owner decision (thresholds file unchanged by this branch).
+
+---
+
+## 12. Final review round (approve-with-fixes; coverage claim reproduced)
+
+The final reviewer reproduced every headline claim exactly (default suite
+1259 passed at that tip, touched-module coverage 423/138 = 100%, ruff
+E/F/I clean, mypy clean) and found one major: the `BaseException` handler
+deleted the publish backup after a post-rename interrupt, leaving FS/DB
+mismatched. All findings fixed:
+
+- `46ab908` — `BaseException` compensation mirrors `Exception` (restore
+  prior parquet + DB row, then re-raise); strict bool-dtype test.
+- `2ebbcdb` — post-concat no-data-columns check, per-sheet all-null
+  sentinel check, positional vintage candidates with bounded WEO token.
+- `18c3b89` — bytes/non-string URL handling (fetch + config decode
+  guard), stat-before-read local size cap, aligned-side dotfile
+  exclusion, processing moved outside the streaming try.
+- `e515f24` — removed the now-unreachable post-concat sentinel check
+  (per-sheet all-null check supersedes it); coverage restored to
+  **100% lines+branches on all four touched modules** (442 statements,
+  144 branches, offline default suite, coverage.py 7.18).
+
+Final state: default suite **1263 passed, 1 skipped, 20 deselected**
+(1284 collected). Latest including-network run: 1282 passed, 1 failed —
+the sole failure is the live IMF test receiving HTTP 403 (IMF portal
+rate-limiting after repeated fetches; the connector's error path behaved
+correctly). The same live test passed in the earlier 1251-passed
+including-network run and at `0d2076f`. Push/PR remains auth-blocked in
+the agent environment (see §11); thresholds file unchanged.
