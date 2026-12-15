@@ -61,28 +61,30 @@ def _connect(db_path: Path | str) -> sqlite3.Connection:
     never have to call ``init_db`` before reading or writing (previously a
     fresh DB crashed with ``no such table: fetch_log`` on the error path).
     Accepts ``str``/``PathLike`` as well as ``Path`` (as ``record_*`` did
-    before ensure-init). Note: ``":memory:"`` is not supported — each call
-    would get a fresh in-memory database.
+    before ensure-init). ``":memory:"`` is rejected: each call would get a
+    fresh in-memory database and silently lose every write.
     """
     db_path = Path(db_path)
+    if str(db_path) == ":memory:":
+        raise ValueError("metadata_db does not support ':memory:' databases")
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(db_path))
     try:
         conn.executescript(_SCHEMA)
         conn.commit()
-    except Exception:
+    except BaseException:
         conn.close()
         raise
     return conn
 
 
-def init_db(db_path: Path) -> None:
+def init_db(db_path: Path | str) -> None:
     """Create metadata tables if they don't exist."""
     _connect(db_path).close()
 
 
 def record_fetch(
-    db_path: Path,
+    db_path: Path | str,
     source_id: str,
     status: str,
     records: int = 0,
@@ -111,7 +113,7 @@ def record_fetch(
 
 
 def record_source_version(
-    db_path: Path,
+    db_path: Path | str,
     source_id: str,
     version: str,
     checksum: str,
@@ -139,7 +141,7 @@ def record_source_version(
 
 
 def record_transform(
-    db_path: Path,
+    db_path: Path | str,
     transform_name: str,
     status: str,
     input_sources: str,
@@ -167,7 +169,17 @@ def record_transform(
         conn.close()
 
 
-def get_source_info(db_path: Path, source_id: str) -> Optional[dict[str, Any]]:
+def delete_source_version(db_path: Path | str, source_id: str) -> None:
+    """Remove a source-version row (compensation for failed publishes)."""
+    conn = _connect(db_path)
+    try:
+        conn.execute("DELETE FROM source_versions WHERE source_id = ?", (source_id,))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_source_info(db_path: Path | str, source_id: str) -> Optional[dict[str, Any]]:
     """Get the latest version info for a source."""
     conn = _connect(db_path)
     try:
@@ -182,7 +194,7 @@ def get_source_info(db_path: Path, source_id: str) -> Optional[dict[str, Any]]:
     return dict(row)
 
 
-def list_all_sources(db_path: Path) -> list[dict[str, Any]]:
+def list_all_sources(db_path: Path | str) -> list[dict[str, Any]]:
     """List all sources with their latest version info."""
     conn = _connect(db_path)
     try:

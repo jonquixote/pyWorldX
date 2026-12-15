@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from data_pipeline.storage.metadata_db import (
+    delete_source_version,
     get_source_info,
     init_db,
     list_all_sources,
@@ -94,6 +95,18 @@ class TestOtherRecordFunctionsFreshDb:
         record_fetch(str(db), "imf_weo", "error", error_message="x")
         assert get_source_info(str(db), "imf") is None
         assert len(_rows(db, "fetch_log")) == 1
+
+    def test_memory_db_rejected(self) -> None:
+        with pytest.raises(ValueError, match=":memory:"):
+            record_fetch(Path(":memory:"), "imf_weo", "error", error_message="x")
+
+    def test_delete_source_version(self, tmp_path: Path) -> None:
+        db = tmp_path / "metadata.db"
+        record_source_version(db, "imf", "WEO_Oct2026", checksum="x")
+        delete_source_version(db, "imf")
+        assert get_source_info(db, "imf") is None
+        # Deleting from a fresh DB is a no-op (ensure-init), not an error.
+        delete_source_version(tmp_path / "fresh.db", "imf")
 
     def test_bare_relative_path(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.chdir(tmp_path)

@@ -310,6 +310,10 @@ class TestIMFWEOConnectorUnit:
         assert PipelineConfig.model_validate({}).imf_weo_url == (
             "https://env.example/WEOApr2027all.xlsx"
         )
+        # Bytes values are decoded and stripped too.
+        assert PipelineConfig(imf_weo_url=b"  https://b.example/x  ").imf_weo_url == (
+            "https://b.example/x"
+        )
 
     def test_no_url_configured_is_a_clear_error_without_network(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
