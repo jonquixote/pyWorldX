@@ -29,6 +29,14 @@ class PipelineConfig(BaseModel):
     eia_api_key: Optional[str] = None
     faostat_token: Optional[str] = None
 
+    # IMF WEO entire-dataset download URL (current release; the IMF Data
+    # portal re-pins this GUID URL each Apr/Oct release — override via the
+    # IMF_WEO_URL env var or this field instead of editing connector logic).
+    imf_weo_url: Optional[str] = (
+        "https://data.imf.org/-/media/iData/External-Storage/Documents/"
+        "0FA3DC49A04D446E9D69DBEB29979E1C/en/WEOOct2026all.xlsx"
+    )
+
     def __init__(self, **data: Any) -> None:
         import os
         # Read from env as fallback
@@ -38,6 +46,10 @@ class PipelineConfig(BaseModel):
             data["eia_api_key"] = os.environ.get("EIA_API_KEY")
         if not data.get("faostat_token"):
             data["faostat_token"] = os.environ.get("FAOSTAT_TOKEN")
+        if not data.get("imf_weo_url"):
+            env_weo_url = os.environ.get("IMF_WEO_URL")
+            if env_weo_url:
+                data["imf_weo_url"] = env_weo_url
         # Path overrides from env vars (for CI/testing)
         if not data.get("raw_dir"):
             env_raw = os.environ.get("DATA_PIPELINE_RAW_DIR")

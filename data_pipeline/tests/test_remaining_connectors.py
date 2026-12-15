@@ -98,17 +98,17 @@ def _make_weo_xlsx() -> bytes:
             "value": [12345, "x"],
         }).to_excel(writer, sheet_name="October 2026 WEO", index=False)
         pd.DataFrame([
-            ["IMF.RES:WEO(9.0.0)", "AND.NGDP_R.A", "AND", "Andorra", 1.0, 2.0],
-            ["IMF.RES:WEO(9.0.0)", "AND.NGDP_RPCH.A", "AND", "Andorra", 3.0, 4.0],
-        ], columns=["DATASET", "SERIES_CODE", "COUNTRY.ID", "COUNTRY", "2025", "2026"]
+            ["IMF.RES:WEO(9.0.0)", "AND.NGDP_R.A", "AND", "Andorra", 1.0, 2.0, 2025],
+            ["IMF.RES:WEO(9.0.0)", "AND.NGDP_RPCH.A", "AND", "Andorra", 3.0, 4.0, "FY2025/26"],
+        ], columns=["DATASET", "SERIES_CODE", "COUNTRY.ID", "COUNTRY", "2025", "2026", "LATEST_ACTUAL_ANNUAL_DATA"]
         ).to_excel(writer, sheet_name="Countries", index=False)
         pd.DataFrame([
-            ["IMF.RES:WEO(9.0.0)", "G001.NGDP_RPCH.A", "G001", "World", 3.1, 3.2],
-        ], columns=["DATASET", "SERIES_CODE", "COUNTRY.ID", "COUNTRY", "2025", "2026"]
+            ["IMF.RES:WEO(9.0.0)", "G001.NGDP_RPCH.A", "G001", "World", 3.1, 3.2, 2024],
+        ], columns=["DATASET", "SERIES_CODE", "COUNTRY.ID", "COUNTRY", "2025", "2026", "LATEST_ACTUAL_ANNUAL_DATA"]
         ).to_excel(writer, sheet_name="Country Groups", index=False)
         pd.DataFrame([
-            ["IMF.RES:WEO(9.0.0)", "G001.PALLFNFW.A", "G001", "World", 100.0, 110.0],
-        ], columns=["DATASET", "SERIES_CODE", "COUNTRY.ID", "COUNTRY", "2025", "2026"]
+            ["IMF.RES:WEO(9.0.0)", "G001.PALLFNFW.A", "G001", "World", 100.0, 110.0, None],
+        ], columns=["DATASET", "SERIES_CODE", "COUNTRY.ID", "COUNTRY", "2025", "2026", "LATEST_ACTUAL_ANNUAL_DATA"]
         ).to_excel(writer, sheet_name="Commodity Prices", index=False)
     return buf.getvalue()
 
