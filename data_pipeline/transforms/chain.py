@@ -277,9 +277,21 @@ def run_transform_chain(
     if df is None or df.empty:
         return []
 
-    # Normalize raw connector output to standard format
+    # Normalize raw connector output to standard format. Guarded: a
+    # normalizer failure for one source must not abort the whole run.
     from data_pipeline.transforms.normalize import normalize_source
-    df = normalize_source(df, source_id)
+    try:
+        df = normalize_source(df, source_id)
+    except Exception as e:
+        record_transform(
+            db_path,
+            transform_name=f"normalize:{source_id}",
+            status="error",
+            input_sources=source_id,
+            output_entities=", ".join(m.entity for m in mappings),
+            error_message=str(e),
+        )
+        return []
 
     # Check if at least one mapping has columns present in the data
     has_valid_mapping = False
@@ -401,8 +413,10 @@ def _standardize_aligned(
     if value_col and value_col not in df.columns:
         return pd.DataFrame()  # Skip this entity
     
-    aligned = pd.DataFrame()
-    
+    # Index-aligned construction: scalar assignment on an empty frame
+    # creates a 0-row column and later Series assignments fill NaN.
+    aligned = pd.DataFrame(index=df.index)
+
     # Entity name
     aligned["entity"] = mapping.entity
     
@@ -433,7 +447,15 @@ def _standardize_aligned(
     # Country if applicable
     if mapping.country_col and mapping.country_col in df.columns:
         aligned["country_code"] = df[mapping.country_col]
-    
+
+    # Series discriminator(s) carried through when present: WEO is
+    # multi-series per country/year, and aligned rows would otherwise
+    # be indistinguishable. Additive for other sources (constant absent).
+    if "source_variable" in df.columns:
+        aligned["source_variable"] = df["source_variable"]
+    if "sheet_name" in df.columns:
+        aligned["sheet_name"] = df["sheet_name"]
+
     # Drop rows with missing year or value
     if "year" in aligned.columns and "value" in aligned.columns:
         aligned = aligned.dropna(subset=["year", "value"])

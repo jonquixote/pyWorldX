@@ -160,6 +160,11 @@ class TestIMFWEOParse:
             {"year": 2024, "value": 1.5},
             {"year": 2025, "value": 2.5},
         ]
+        # Independent field asserts (not only equality with the normalizer):
+        assert set(result["country_code"]) == {"AND"}
+        assert set(result["unit"]) == {"Percent"}
+        assert set(result["source_variable"]) == {"AND.NGDP_RPCH.A"}
+        assert set(result["sheet_name"]) == {"Countries"}
 
 
 # ── Registry tests ─────────────────────────────────────────────────────

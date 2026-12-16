@@ -267,6 +267,78 @@ class TestNormalizeIMFWEO:
         pd.testing.assert_frame_equal(result, raw)
         assert result is not raw
 
+    def test_hybrid_value_and_wide_columns_melt(self):
+        raw = pd.DataFrame({
+            "value": [999.0],
+            "SERIES_CODE": ["AND.NGDPD.A"],
+            "COUNTRY.ID": ["AND"],
+            "2024": [1.0],
+        })
+        result = normalize_imf_weo(raw)
+        assert result["value"].tolist() == [1.0]
+
+    def test_duplicate_column_labels_raise(self):
+        raw = pd.DataFrame(
+            [["AND.NGDPD.A", "AND", 1.0, 2.0]],
+            columns=["SERIES_CODE", "COUNTRY.ID", "2025", "2025"],
+        )
+        with pytest.raises(ValueError, match="duplicate column"):
+            normalize_imf_weo(raw)
+
+    def test_float_year_header_melts(self):
+        raw = pd.DataFrame({
+            "SERIES_CODE": ["AND.NGDPD.A"],
+            "COUNTRY.ID": ["AND"],
+            2025.0: [3.5],
+        })
+        result = normalize_imf_weo(raw)
+        assert result["year"].tolist() == [2025]
+        assert result["value"].tolist() == [3.5]
+
+    def test_country_code_fallback_id_var(self):
+        raw = pd.DataFrame({
+            "SERIES_CODE": ["AND.NGDPD.A"],
+            "country_code": ["AND"],
+            "2024": [1.0],
+        })
+        result = normalize_imf_weo(raw)
+        assert result["country_code"].tolist() == ["AND"]
+
+    def test_all_null_series_code_falls_back_to_source_variable(self):
+        raw = pd.DataFrame({
+            "SERIES_CODE": [None],
+            "source_variable": ["myvar"],
+            "COUNTRY.ID": ["AND"],
+            "2024": [1.0],
+        })
+        result = normalize_imf_weo(raw)
+        assert result["source_variable"].tolist() == ["myvar"]
+
+    def test_comma_currency_inf_and_empty_defaults(self):
+        raw = pd.DataFrame({
+            "SERIES_CODE": ["A", "B", "C"],
+            "COUNTRY.ID": ["AND", "AND", "AND"],
+            "UNIT": ["", "Percent", "Percent"],
+            "source_id": ["", "x", "x"],
+            "2024": ["1,234.5", float("inf"), "$2.50"],
+        })
+        result = normalize_imf_weo(raw)
+        assert set(result["value"]) == {1234.5, 2.5}
+        by_series = dict(zip(result["source_variable"], result["unit"]))
+        assert by_series["A"] == "unknown"
+        assert set(result.loc[result["source_variable"] == "A", "source_id"]) == {"imf_weo"}
+
+    def test_already_long_takes_precedence_over_wide(self):
+        raw = pd.DataFrame({
+            "year": [2020],
+            "value": [5.0],
+            "SERIES_CODE": ["S"],
+            "COUNTRY.ID": ["AND"],
+            "2024": [999.0],
+        })
+        result = normalize_imf_weo(raw)
+        pd.testing.assert_frame_equal(result, raw)
+
     def test_legacy_date_input_keeps_metadata_and_adds_year(self):
         raw = pd.DataFrame({
             "Date": ["2020", "2021"],

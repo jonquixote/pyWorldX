@@ -181,8 +181,137 @@ class TestTransformChainIntegration:
             },
         ]
         assert paths[0].name == "imf_weo_raw.parquet"
+        assert set(result["entity"]) == {"imf.weo_raw"}
+        assert set(result["source_variable"]) == {
+            "AND.NGDP_RPCH.A", "USA.NGDPD.A", "G001.PALLFNFW.A",
+        }
         assert hashlib.sha256(raw_path.read_bytes()).hexdigest() == raw_checksum
         pd.testing.assert_frame_equal(pd.read_parquet(raw_path), raw)
+
+    def test_imf_weo_two_series_same_country_year_stay_distinguishable(
+        self, temp_pipeline
+    ):
+        """Multi-series aligned rows keep their series discriminator."""
+        raw_dir, aligned_dir, db_path = temp_pipeline
+        raw = pd.DataFrame({
+            "SERIES_CODE": ["AND.NGDPD.A", "AND.NGDP_RPCH.A"],
+            "COUNTRY.ID": ["AND", "AND"],
+            "COUNTRY": ["Andorra", "Andorra"],
+            "UNIT": ["Billions USD", "Percent"],
+            "2024": [10.0, 2.0],
+            "sheet_name": ["Countries", "Countries"],
+            "source_id": ["imf_weo"] * 2,
+        })
+        raw.to_parquet(raw_dir / "imf_weo.parquet", index=False)
+
+        paths = run_transform_chain("imf_weo", raw_dir, aligned_dir, db_path)
+        assert len(paths) == 1
+        result = pd.read_parquet(paths[0])
+        assert set(result["entity"]) == {"imf.weo_raw"}
+        rows = result.sort_values("source_variable")[
+            ["source_variable", "value", "unit", "sheet_name"]
+        ].to_dict("records")
+        assert rows == [
+            {"source_variable": "AND.NGDPD.A", "value": 10.0,
+             "unit": "Billions USD", "sheet_name": "Countries"},
+            {"source_variable": "AND.NGDP_RPCH.A", "value": 2.0,
+             "unit": "Percent", "sheet_name": "Countries"},
+        ]
+
+    def test_imf_weo_fetch_normalize_chain_divergent_workbook(
+        self, temp_pipeline, tmp_path
+    ):
+        """Fetch divergent real-shaped workbook -> normalize -> chain."""
+        raw_dir, aligned_dir, db_path = temp_pipeline
+        local = tmp_path / "WEOOct2026all.xlsx"
+        with pd.ExcelWriter(local, engine="openpyxl") as writer:
+            pd.DataFrame({
+                "DATASET": ["IMF.RES:WEO(9.0.0)"],
+                "SERIES_CODE": ["AND.NGDPD.A"],
+                "COUNTRY.ID": ["AND"],
+                "COUNTRY": ["Andorra"],
+                "METHODOLOGY.ID": ["WEO"],
+                "UNIT": ["Billions USD"],
+                2024: [10.0],
+                "2025": [11.0],
+            }).to_excel(writer, sheet_name="Countries", index=False)
+            pd.DataFrame({
+                "DATASET": ["IMF.RES:WEO(9.0.0)"],
+                "SERIES_CODE": ["G001.NGDP_RPCH.A"],
+                "COUNTRY.ID": ["G001"],
+                "COUNTRY": ["World"],
+                "METHODOLOGY": ["WEO"],
+                "2025": [3.3],
+            }).to_excel(writer, sheet_name="Country Groups", index=False)
+            pd.DataFrame({
+                "DATASET": ["IMF.RES:WEO(9.0.0)"],
+                "SERIES_CODE": ["G001.PALLFNFW.A"],
+                "COUNTRY.ID": ["G001"],
+                "COUNTRY": ["World"],
+                "METHODOLOGY": ["WEO"],
+                "UNIT": ["Index"],
+                "2025": [105.0],
+            }).to_excel(writer, sheet_name="Commodity Prices", index=False)
+
+        from data_pipeline.config import PipelineConfig
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+        from data_pipeline.storage.parquet_store import read_raw
+        from data_pipeline.transforms.normalize import normalize_source
+
+        config = PipelineConfig(
+            raw_dir=raw_dir, aligned_dir=aligned_dir,
+            cache_dir=tmp_path / "cache", metadata_db=db_path,
+            imf_weo_url="https://example.test/WEOOct2026all.xlsx",
+        )
+        fetched = fetch_imf_weo(config, local_file=local)
+        assert fetched.status == "success"
+        raw_path = raw_dir / "imf_weo.parquet"
+        raw_checksum = hashlib.sha256(raw_path.read_bytes()).hexdigest()
+
+        normalized = normalize_source(read_raw("imf_weo", raw_dir), "imf_weo")
+        assert not any(c.startswith("METHODOLOGY") for c in normalized.columns)
+        assert set(normalized["year"]) == {2024, 2025}
+        groups = normalized[normalized["sheet_name"] == "Country Groups"]
+        assert set(groups["unit"]) == {"unknown"}  # UNIT absent on that sheet
+
+        paths = run_transform_chain("imf_weo", raw_dir, aligned_dir, db_path)
+        assert len(paths) == 1
+        result = pd.read_parquet(paths[0])
+        assert set(result["entity"]) == {"imf.weo_raw"}
+        assert {(r.country_code, r.year) for r in result.itertuples()} == {
+            ("AND", 2024), ("AND", 2025), ("G001", 2025),
+        }
+        assert hashlib.sha256(raw_path.read_bytes()).hexdigest() == raw_checksum
+
+    def test_normalize_failure_in_chain_returns_empty_and_logs(
+        self, temp_pipeline, monkeypatch
+    ):
+        """A normalizer crash is contained per-source, not propagated."""
+        import sqlite3
+
+        raw_dir, aligned_dir, db_path = temp_pipeline
+        pd.DataFrame({
+            "SERIES_CODE": ["AND.NGDPD.A"],
+            "COUNTRY.ID": ["AND"],
+            "2024": [1.0],
+        }).to_parquet(raw_dir / "imf_weo.parquet", index=False)
+
+        def boom(df, source_id):  # noqa: ANN001 - fake signature
+            raise RuntimeError("normalize exploded")
+
+        monkeypatch.setattr(
+            "data_pipeline.transforms.normalize.normalize_source", boom
+        )
+        paths = run_transform_chain("imf_weo", raw_dir, aligned_dir, db_path)
+        assert paths == []
+        conn = sqlite3.connect(str(db_path))
+        try:
+            rows = conn.execute(
+                "SELECT transform_name, status FROM transform_log"
+            ).fetchall()
+        finally:
+            conn.close()
+        assert ("normalize:imf_weo", "error") in rows
 
     def test_empty_raw_returns_empty(self, temp_pipeline):
         """Empty raw file should return no aligned output."""

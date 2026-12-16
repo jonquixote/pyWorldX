@@ -321,44 +321,69 @@ def normalize_eia(df: pd.DataFrame) -> pd.DataFrame:
 def normalize_imf_weo(df: pd.DataFrame) -> pd.DataFrame:
     """Normalize wide IMF WEO sheets to standard country/year/value rows.
 
-    Only exact four-digit column headers are annual observations. WEO metadata
-    stays in the raw parquet but is not carried into the normalized output.
-    Already-long and legacy ``Date`` inputs retain their historical behavior.
+    Only exact four-digit column headers (including integral-float forms
+    like ``2025.0``) are annual observations; ``2025.1`` is not. WEO
+    metadata stays in the raw parquet but is not carried into the
+    normalized output. Precedence: already-long input (`year` + `value`
+    present) is returned unchanged even if wide year columns also exist
+    (required for chain idempotency); otherwise the wide melt applies;
+    legacy ``Date`` handling applies only when there are no year columns.
     """
     result = df.copy()
     if "year" in result.columns and "value" in result.columns:
         return result
 
-    year_cols = [c for c in result.columns if re.fullmatch(r"\d{4}", str(c))]
+    year_cols = [
+        c for c in result.columns if re.fullmatch(r"\d{4}(\.0)?", str(c))
+    ]
     if not year_cols:
         if "year" not in result.columns and "Date" in result.columns:
             result["year"] = pd.to_numeric(result["Date"], errors="coerce")
         return result
 
-    source_columns = ["SERIES_CODE"]
-    if "SERIES_CODE" not in result.columns:
-        source_columns.append("source_variable")
-    id_cols = [
-        c
-        for c in [
-            "COUNTRY.ID",
-            "COUNTRY",
-            *source_columns,
-            "UNIT",
-            "source_id",
-            "sheet_name",
-        ]
-        if c in result.columns
+    if result.columns.duplicated().any():
+        dups = sorted(
+            {str(c) for c in result.columns if list(result.columns).count(c) > 1}
+        )
+        raise ValueError(f"normalize_imf_weo: duplicate column labels: {dups}")
+
+    # SERIES_CODE wins unless it is entirely null; then source_variable.
+    series_col: str | None = None
+    if "SERIES_CODE" in result.columns and result["SERIES_CODE"].notna().any():
+        series_col = "SERIES_CODE"
+    elif "source_variable" in result.columns:
+        series_col = "source_variable"
+    id_candidates = [
+        "COUNTRY.ID",
+        "country_code" if "COUNTRY.ID" not in result.columns else None,
+        "COUNTRY",
+        series_col,
+        "UNIT",
+        "source_id",
+        "sheet_name",
     ]
+    id_cols = [c for c in id_candidates if c and c in result.columns]
+    # Melt into a temp value name: a pre-existing "value" column (hybrid
+    # input) would otherwise collide with value_name="value".
     result = result.melt(
         id_vars=id_cols,
         value_vars=year_cols,
         var_name="year",
-        value_name="value",
+        value_name="_weo_melted_value",
     )
     result["year"] = pd.to_numeric(result["year"], errors="raise").astype("int64")
-    result["value"] = pd.to_numeric(result["value"], errors="coerce")
+    raw_values = result["_weo_melted_value"]
+    if raw_values.dtype == object:
+        raw_values = raw_values.map(
+            lambda v: (
+                v.replace(",", "").replace("$", "").replace("€", "").replace("£", "")
+                if isinstance(v, str) else v
+            )
+        )
+    result["value"] = pd.to_numeric(raw_values, errors="coerce")
     result = result.dropna(subset=["value"])
+    result = result[~result["value"].isin([float("inf"), float("-inf")])]
+    result = result.drop(columns=["_weo_melted_value"])
 
     result = result.rename(columns={
         "COUNTRY.ID": "country_code",
@@ -370,10 +395,16 @@ def normalize_imf_weo(df: pd.DataFrame) -> pd.DataFrame:
         result["unit"] = "unknown"
     else:
         result["unit"] = result["unit"].fillna("unknown")
+        result["unit"] = result["unit"].where(
+            result["unit"].astype(str).str.strip() != "", "unknown"
+        )
     if "source_id" not in result.columns:
         result["source_id"] = "imf_weo"
     else:
         result["source_id"] = result["source_id"].fillna("imf_weo")
+        result["source_id"] = result["source_id"].where(
+            result["source_id"].astype(str).str.strip() != "", "imf_weo"
+        )
 
     output_cols = [
         c
