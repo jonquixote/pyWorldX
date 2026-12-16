@@ -140,3 +140,63 @@ Per-item offline tests in `test_connectors_offline.py` style; full
 default suite after each landing; live tests stay
 `@pytest.mark.network`. No new dependencies except possibly
 `netCDF4` (item 4 spike decision, owner-flagged).
+
+## Appendix — Item 1 (UN Comtrade) implementation record (2026-12-15)
+
+Implemented on branch `agent/comtrade-key` (base `origin/main`
+d8e66b7), in small commits (config+connector+offline tests, then
+live-test skip, then docs). Decisions, as pinned in the task:
+
+- **Auth mechanism:** the key is sent only as the
+  `Ocp-Apim-Subscription-Key` header, and only when a key is
+  configured. It is never a query param (secrets in URLs land in
+  exception logs). Stale "Auth: None for bulk" docstring fixed.
+- **Config:** `comtrade_api_key` added to `PipelineConfig` following
+  the FRED/EIA pattern exactly — `Optional[str] = None` beside
+  `fred_api_key`/`eia_api_key`, `COMTRADE_API_KEY` env fallback in
+  `__init__` when not explicitly provided. Explicit config value
+  beats env; env is used when unset. The connector additionally
+  re-checks env at call time (FRED `_get_api_key` pattern).
+- **No-key contract (two layers, kept distinct):** the connector
+  returns `FetchResult(status="error", error_message naming
+  COMTRADE_API_KEY)` *without any network call* when no key is
+  configured (FRED pattern); the live test
+  `test_un_comtrade_skipped` `pytest.skip`s visibly before calling
+  when no key is present (checked the same config/env way), instead
+  of calling. The other two manual-connector live tests are
+  untouched.
+- **Secret hygiene (defense in depth):** request-exception text is
+  scrubbed via `cache.scrub_secrets` before landing in the result or
+  `fetch_log`, even though header auth should never embed the key in
+  a URL (pinned by a 401-style fake whose message embeds a
+  credential).
+- **Docs:** `COMTRADE_API_KEY` added to `data_pipeline/.env.example`
+  and to the key list in `data_pipeline/README.md`.
+- **Verification:** new offline tests were written red-first (4 red:
+  missing header, network called without key, missing config field,
+  unscrubbed secret), then green. Ruff E/F/I clean on touched files,
+  lines ≤100. Full default suite (`-m "not network"` via addopts):
+  1390 passed, 1 skipped, 20 deselected after the config+connector
+  commit and again after the live-test-skip commit (the latter shows
+  as 1 skipped under `-m network`: no key in the environment, no
+  live call made). No new dependencies.
+
+### Unverified follow-up — with-key spike gate (NOT done)
+
+No owner-provisioned Comtrade key was available in the implementing
+environment and **no live Comtrade network calls were made**, so the
+plan's with-key spike gate remains open. Explicitly unverified:
+
+- Range syntax of the unchanged `period=f"{start}:{end}"` param
+  (currently `1990:2024`) against the keyed API.
+- Per-call record cap for the keyed endpoint, and whether chunking
+  (by year and/or reporter) is needed.
+- `reporterCode=all` with no partner/flow filters against those
+  caps. **The query shape was deliberately not changed in this
+  pass.**
+- The no-key public preview endpoint (`/public/v1/preview/...`,
+  ≤500 rows, 1 period / 1 commodity, probed 200 in the plan review)
+  was **not adopted** as a degraded path, pending the key/spike
+  decision above.
+
+Items 2–5 are unaffected by this implementation.
