@@ -190,7 +190,10 @@ ONTOLOGY_MAP: dict[str, list[EntityMapping]] = {
             value_col="value",
             unit="kt_CO2",
             transforms=[
-                TransformSpec("unit_conversion", {"from_unit": "kt", "to_unit": "Mt", "factor": 0.001}),
+                TransformSpec(
+                    "unit_conversion",
+                    {"from_unit": "kt", "to_unit": "Mt", "factor": 0.001},
+                ),
                 TransformSpec("aggregate_world", {
                     "country_col": "country",
                     "world_value": "World",

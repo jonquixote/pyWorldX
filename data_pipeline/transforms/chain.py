@@ -16,7 +16,6 @@ from data_pipeline.storage.metadata_db import init_db, record_transform
 from data_pipeline.storage.parquet_store import read_raw, write_aligned
 from data_pipeline.transforms.normalize import normalize_imf_weo
 
-
 # Registry of available transform functions
 TRANSFORM_REGISTRY: dict[str, Callable] = {}
 

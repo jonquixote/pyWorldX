@@ -14,14 +14,15 @@ from typing import Any, Callable
 
 import pandas as pd
 
-
 # Registry of normalizer functions by source_id prefix
 NORMALIZER_REGISTRY: dict[str, Callable[[pd.DataFrame], pd.DataFrame]] = {}
 
 
 def register_normalizer(prefix: str) -> Callable[[Any], Any]:
     """Decorator to register a normalizer function for a source_id prefix."""
-    def decorator(func: Callable[[pd.DataFrame], pd.DataFrame]) -> Callable[[pd.DataFrame], pd.DataFrame]:
+    def decorator(
+        func: Callable[[pd.DataFrame], pd.DataFrame],
+    ) -> Callable[[pd.DataFrame], pd.DataFrame]:
         NORMALIZER_REGISTRY[prefix] = func
         return func
     return decorator
@@ -88,7 +89,11 @@ def normalize_primap(df: pd.DataFrame) -> pd.DataFrame:
     Raw format has years as column names (1750, 1751, ...).
     """
     # Identify year columns (numeric column names)
-    year_cols = [c for c in df.columns if str(c).isdigit() or (str(c).startswith("-") and str(c)[1:].isdigit())]
+    year_cols = [
+        c
+        for c in df.columns
+        if str(c).isdigit() or (str(c).startswith("-") and str(c)[1:].isdigit())
+    ]
     
     if not year_cols:
         return df
@@ -111,7 +116,10 @@ def normalize_primap(df: pd.DataFrame) -> pd.DataFrame:
     
     result["year"] = pd.to_numeric(result["year"], errors="coerce")
     result["value"] = pd.to_numeric(result["_primap_melt_value"], errors="coerce")
-    result = result.drop(columns=[c for c in result.columns if c.startswith("_primap")], errors="ignore")
+    result = result.drop(
+        columns=[c for c in result.columns if c.startswith("_primap")],
+        errors="ignore",
+    )
     
     # Set standard columns
     if "area_(iso3)" in result.columns:
@@ -176,7 +184,10 @@ def normalize_ceds(df: pd.DataFrame) -> pd.DataFrame:
     # Clean year column (remove 'x' prefix)
     result["year"] = result["year"].str.replace("x", "").astype(int)
     result["value"] = pd.to_numeric(result["_ceds_melt_value"], errors="coerce")
-    result = result.drop(columns=[c for c in result.columns if c.startswith("_ceds")], errors="ignore")
+    result = result.drop(
+        columns=[c for c in result.columns if c.startswith("_ceds")],
+        errors="ignore",
+    )
     
     # Set standard columns
     if "units" in result.columns:
@@ -236,7 +247,10 @@ def normalize_undp(df: pd.DataFrame) -> pd.DataFrame:
     result["value"] = pd.to_numeric(result["hdi_val"], errors="coerce")
     
     # Clean up temp columns
-    result = result.drop(columns=[c for c in result.columns if c.startswith("_hdi_")], errors="ignore")
+    result = result.drop(
+        columns=[c for c in result.columns if c.startswith("_hdi_")],
+        errors="ignore",
+    )
     
     # Set standard columns
     if "iso3" in result.columns:
@@ -417,7 +431,11 @@ def normalize_climate_trace(df: pd.DataFrame) -> pd.DataFrame:
     
     if not year_cols:
         # Try to find any year-like columns
-        year_cols = [c for c in df.columns if any(str(c).startswith(str(y)) for y in range(2015, 2030))]
+        year_cols = [
+            c
+            for c in df.columns
+            if any(str(c).startswith(str(y)) for y in range(2015, 2030))
+        ]
     
     if not year_cols:
         return df
@@ -441,7 +459,10 @@ def normalize_climate_trace(df: pd.DataFrame) -> pd.DataFrame:
     # Extract year from column name
     result["year"] = result["year"].str.extract(r"(\d{4})").astype(int)
     result["value"] = pd.to_numeric(result["_ct_melt_value"], errors="coerce")
-    result = result.drop(columns=[c for c in result.columns if c.startswith("_ct")], errors="ignore")
+    result = result.drop(
+        columns=[c for c in result.columns if c.startswith("_ct")],
+        errors="ignore",
+    )
     
     result["unit"] = "Mt_CO2e"
     result["country_code"] = "Global"
@@ -706,7 +727,9 @@ def normalize_oecd(df: pd.DataFrame) -> pd.DataFrame:
     
     # Map REF_AREA indices to ISO3 codes
     if "REF_AREA" in result.columns:
-        result["country_code"] = result["REF_AREA"].map(OECD_COUNTRY_CODES).fillna(result["REF_AREA"])
+        result["country_code"] = result["REF_AREA"].map(OECD_COUNTRY_CODES).fillna(
+            result["REF_AREA"]
+        )
     
     # Map TIME_PERIOD indices to actual years
     if "TIME_PERIOD" in result.columns:
