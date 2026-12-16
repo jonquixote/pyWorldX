@@ -154,9 +154,11 @@ live-test skip, then docs). Decisions, as pinned in the task:
 - **Config:** `comtrade_api_key` added to `PipelineConfig` following
   the FRED/EIA pattern exactly — `Optional[str] = None` beside
   `fred_api_key`/`eia_api_key`, `COMTRADE_API_KEY` env fallback in
-  `__init__` when not explicitly provided. Explicit config value
-  beats env; env is used when unset. The connector additionally
-  re-checks env at call time (FRED `_get_api_key` pattern).
+  `__init__` when no truthy value is supplied (FRED/EIA falsiness
+  pattern: explicit `""`/`None` do not disable an env key). Explicit
+  truthy config beats env. The connector re-checks env at call time
+  when the config value is falsy, so a key appearing in the
+  environment after construction is still picked up.
 - **No-key contract (two layers, kept distinct):** the connector
   returns `FetchResult(status="error", error_message naming
   COMTRADE_API_KEY)` *without any network call* when no key is

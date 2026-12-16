@@ -708,6 +708,9 @@ class TestManualConnectorsOffline:
         assert ok.status == "success" and ok.records_fetched == 1
         # Key travels only in the subscription-key header, never params.
         assert calls[0]["headers"] == {"Ocp-Apim-Subscription-Key": "test-key"}
+        assert calls[0]["url"] == (
+            "https://comtradeapi.un.org/data/v1/get/C/A/ALL"
+        )
         assert calls[0]["params"] == {"period": "1990:2024", "reporterCode": "all"}
         df = read_raw("comtrade_ALL", tmp_path / "raw")
         assert df is not None and df["primaryValue"].iloc[0] == 123.0
@@ -741,6 +744,37 @@ class TestManualConnectorsOffline:
 
         monkeypatch.delenv("COMTRADE_API_KEY", raising=False)
         assert _config(tmp_path).comtrade_api_key is None
+
+        # FRED-identical falsiness semantics: explicit ""/None do NOT
+        # disable an env key (init fallback and connector call-time
+        # re-check both treat falsy config as unset).
+        monkeypatch.setenv("COMTRADE_API_KEY", "env-key")
+        assert _config(tmp_path, comtrade_api_key="").comtrade_api_key == "env-key"
+        assert _config(tmp_path, comtrade_api_key=None).comtrade_api_key == "env-key"
+        monkeypatch.setenv("COMTRADE_API_KEY", "")
+        assert not _config(tmp_path).comtrade_api_key
+
+        # Call-time rescue: env set AFTER construction is picked up by
+        # the connector when the config value is falsy.
+        monkeypatch.delenv("COMTRADE_API_KEY", raising=False)
+        config = _config(tmp_path)
+        assert config.comtrade_api_key is None
+        monkeypatch.setenv("COMTRADE_API_KEY", "late-env-key")
+        seen_headers: list[dict | None] = []
+
+        def capture_get(url: str, params: dict | None = None,
+                        headers: dict | None = None, timeout: object = None) -> _FakeResponse:
+            seen_headers.append(headers)
+            return _FakeResponse({"count": 1, "data": [{"primaryValue": 1.0}], "error": ""})
+
+        monkeypatch.setattr(
+            "data_pipeline.connectors.un_comtrade.requests.get", capture_get
+        )
+        from data_pipeline.connectors.un_comtrade import fetch_comtrade
+
+        result = fetch_comtrade(config)
+        assert result.status == "success"
+        assert seen_headers == [{"Ocp-Apim-Subscription-Key": "late-env-key"}]
 
     def test_comtrade_error_message_scrubs_key_from_result_and_log(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
