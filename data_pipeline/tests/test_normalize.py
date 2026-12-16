@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import sqlite3
+from pathlib import Path
+
 import pandas as pd
 import pytest
 
@@ -503,3 +506,365 @@ class TestNormalizeSource:
         assert "year" in result.columns
         assert "value" in result.columns
         assert len(result) == 1  # Aggregated to annual mean
+
+
+# ── USGS Normalizer / Proxy Tests ─────────────────────────────────────
+#
+# Phase 1 of docs/plans/PLAN_USGS_NORMALIZE.md. All dispatch goes through
+# normalize_source (the entry point the transform chain uses), for BOTH
+# "usgs_mcs" and "usgs_nonrenewable_proxy".
+
+USGS_STANDARD_COLUMNS = [
+    "country_code",
+    "year",
+    "value",
+    "unit",
+    "source_id",
+    "source_variable",
+]
+
+
+def _usgs_proxy_raw() -> pd.DataFrame:
+    """Proxy-shaped raw frame as written from the GCP connector output."""
+    return pd.DataFrame({
+        "country": ["World", "United States", "World", "World", "Nowhere"],
+        "country_code": ["WLD", "USA", "WLD", "WLD", "Nowhere"],
+        "year": [2020, 2020, 2021, 2022, "n/a"],
+        "value": ["100", 200.0, None, 300.0, 999.0],
+        "unit": ["resource_units"] * 5,
+        "source_id": ["usgs_nonrenewable_proxy"] * 5,
+        "source_variable": ["nonrenewable_resource_proxy"] * 5,
+        "co2_mt": [0.1, 0.2, 0.3, 0.3, 9.9],
+    })
+
+
+def _usgs_metadata_raw() -> pd.DataFrame:
+    """Real connector metadata frame: 1 row, year present, no value."""
+    return pd.DataFrame({
+        "source_id": ["usgs_mcs"],
+        "source_variable": ["mineral_commodity_summaries"],
+        "year": [2026],
+        "url": ["https://pubs.usgs.gov/periodicals/mcs2026/mcs2026.pdf"],
+        "file_size_mb": [12.5],
+        "fetched_at": ["2026-04-08T00:00:00+00:00"],
+    })
+
+
+def _gcp_shaped_frame() -> pd.DataFrame:
+    """GCP connector output shape: country name AND ISO country_code."""
+    return pd.DataFrame({
+        "country": ["World", "United States"],
+        "country_code": ["WLD", "USA"],
+        "year": [2020, 2021],
+        "co2_mt": [34000.0, 35000.0],
+        "source_id": ["gcp_fossil_co2"] * 2,
+        "source_variable": ["fossil_co2_emissions"] * 2,
+        "unit": ["Mt_CO2"] * 2,
+    })
+
+
+def _usgs_config(tmp_path: Path):
+    from data_pipeline.config import PipelineConfig
+
+    return PipelineConfig(
+        raw_dir=tmp_path / "raw",
+        aligned_dir=tmp_path / "aligned",
+        cache_dir=tmp_path / "cache",
+        metadata_db=tmp_path / "metadata.db",
+    )
+
+
+def _fake_fetch_with_cache(**kwargs):
+    return (b"%PDF-1.4 fake", "f" * 64, True)
+
+
+def _fetch_log_rows(db_path: Path, source_id: str) -> list[tuple]:
+    conn = sqlite3.connect(str(db_path))
+    try:
+        return conn.execute(
+            "SELECT source_id, status, error_message FROM fetch_log "
+            "WHERE source_id = ? ORDER BY id",
+            (source_id,),
+        ).fetchall()
+    finally:
+        conn.close()
+
+
+class TestNormalizeUSGS:
+    """Merged usgs_ normalizer: proxy shape vs metadata shape."""
+
+    @pytest.mark.parametrize(
+        "source_id", ["usgs_mcs", "usgs_nonrenewable_proxy"]
+    )
+    def test_proxy_shape_dispatch_coerces_and_drops_nulls(self, source_id):
+        result = normalize_source(_usgs_proxy_raw(), source_id)
+
+        assert list(result.columns) == USGS_STANDARD_COLUMNS
+        assert result["country_code"].tolist() == ["WLD", "USA", "WLD"]
+        assert [int(y) for y in result["year"]] == [2020, 2020, 2022]
+        assert result["value"].tolist() == [100.0, 200.0, 300.0]
+        assert set(result["unit"]) == {"resource_units"}
+        assert set(result["source_id"]) == {"usgs_nonrenewable_proxy"}
+        assert set(result["source_variable"]) == {"nonrenewable_resource_proxy"}
+
+    def test_proxy_shape_without_country_code_uses_country_name(self):
+        df = pd.DataFrame({
+            "country": ["World", "United States"],
+            "year": [2020, 2020],
+            "value": [10.0, 20.0],
+            "unit": ["resource_units"] * 2,
+            "source_id": ["usgs_nonrenewable_proxy"] * 2,
+            "source_variable": ["nonrenewable_resource_proxy"] * 2,
+        })
+        result = normalize_source(df, "usgs_nonrenewable_proxy")
+        assert result["country_code"].tolist() == ["World", "United States"]
+        assert result["value"].tolist() == [10.0, 20.0]
+
+    def test_proxy_shape_defaults_unit_and_provenance(self):
+        df = pd.DataFrame({
+            "country_code": ["WLD"],
+            "year": [2020],
+            "value": [5.0],
+        })
+        result = normalize_source(df, "usgs_nonrenewable_proxy")
+        assert list(result.columns) == USGS_STANDARD_COLUMNS
+        assert result["unit"].tolist() == ["resource_units"]
+        assert result["source_id"].tolist() == ["usgs_nonrenewable_proxy"]
+        assert result["source_variable"].tolist() == [
+            "nonrenewable_resource_proxy"
+        ]
+
+    @pytest.mark.parametrize(
+        "source_id", ["usgs_mcs", "usgs_nonrenewable_proxy"]
+    )
+    def test_metadata_only_returns_empty_with_schema(self, source_id):
+        """Metadata-only input (no value) -> empty frame, standard columns."""
+        result = normalize_source(_usgs_metadata_raw(), source_id)
+        assert len(result) == 0
+        assert list(result.columns) == USGS_STANDARD_COLUMNS
+
+    def test_fetched_at_year_fallback_for_value_rows(self):
+        """No year column but a value: year derives from fetched_at."""
+        df = pd.DataFrame({
+            "country_code": ["WLD"],
+            "value": [42.0],
+            "fetched_at": ["2020-03-15T00:00:00+00:00"],
+            "unit": ["resource_units"],
+            "source_id": ["usgs_nonrenewable_proxy"],
+            "source_variable": ["nonrenewable_resource_proxy"],
+        })
+        result = normalize_source(df, "usgs_nonrenewable_proxy")
+        assert len(result) == 1
+        assert [int(y) for y in result["year"]] == [2020]
+        assert result["value"].tolist() == [42.0]
+
+    def test_invalid_fetched_at_value_row_is_dropped(self):
+        """errors='coerce' on fetched_at: bad dates drop, no crash."""
+        df = pd.DataFrame({
+            "country_code": ["WLD", "WLD"],
+            "value": [42.0, 43.0],
+            "fetched_at": ["2020-03-15T00:00:00+00:00", "not-a-date"],
+        })
+        result = normalize_source(df, "usgs_nonrenewable_proxy")
+        assert result["value"].tolist() == [42.0]
+
+    def test_null_country_code_rows_dropped(self):
+        df = pd.DataFrame({
+            "country_code": [None, "AND"],
+            "year": [2020, 2020],
+            "value": [1.0, 2.0],
+        })
+        result = normalize_source(df, "usgs_nonrenewable_proxy")
+        assert result["country_code"].tolist() == ["AND"]
+
+    def test_fetched_at_only_metadata_keeps_year_column_in_schema(self):
+        """Existing fetched_at-only fixture: empty output still has year."""
+        df = pd.DataFrame({
+            "source_id": ["usgs_mcs"],
+            "fetched_at": ["2026-04-08T00:00:00+00:00"],
+        })
+        result = normalize_source(df, "usgs_mcs")
+        assert "year" in result.columns
+        assert list(result.columns) == USGS_STANDARD_COLUMNS
+        assert len(result) == 0
+
+    def test_registry_has_only_the_merged_usgs_prefix(self):
+        from data_pipeline.transforms.normalize import NORMALIZER_REGISTRY
+
+        assert "usgs_" in NORMALIZER_REGISTRY
+        assert "usgs_nonrenewable_proxy" not in NORMALIZER_REGISTRY
+
+    def test_usgs_proxy_mapping_uses_iso_world_code(self):
+        from data_pipeline.alignment.map import get_mappings
+
+        mapping = get_mappings("usgs_nonrenewable_proxy")[0]
+        assert mapping.country_col == "country_code"
+        assert mapping.world_country_code == "WLD"
+        assert mapping.transforms[0].kwargs["world_value"] == "WLD"
+
+
+class TestUSGSProxyConnector:
+    """Offline connector tests; patch target is the cache module.
+
+    fetch_usgs lazy-imports fetch_with_cache inside the function, so
+    fakes must patch data_pipeline.storage.cache.fetch_with_cache.
+    """
+
+    def test_proxy_generation_from_gcp_shaped_frame(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(
+            "data_pipeline.storage.cache.fetch_with_cache",
+            _fake_fetch_with_cache,
+        )
+        config = _usgs_config(tmp_path)
+
+        from data_pipeline.connectors.usgs import fetch_usgs
+        from data_pipeline.storage.parquet_store import read_raw, write_raw
+
+        write_raw(_gcp_shaped_frame(), "gcp_fossil_co2", config.raw_dir)
+
+        result = fetch_usgs(config)
+
+        assert result.status == "success"
+        assert result.source_id == "usgs_mcs"
+        assert result.records_fetched == 1
+        metadata = read_raw("usgs_mcs", config.raw_dir)
+        assert metadata is not None and len(metadata) == 1
+        assert metadata["year"].tolist() == [2026]
+
+        proxy = read_raw("usgs_nonrenewable_proxy", config.raw_dir)
+        assert proxy is not None
+        assert list(proxy.columns).count("country_code") == 1
+        assert "country" not in proxy.columns
+        assert proxy["country_code"].tolist() == ["WLD", "USA"]
+        assert proxy["value"].tolist() == [34000.0 * 1e6, 35000.0 * 1e6]
+        assert set(proxy["source_id"]) == {"usgs_nonrenewable_proxy"}
+        assert set(proxy["source_variable"]) == {"nonrenewable_resource_proxy"}
+        assert set(proxy["unit"]) == {"resource_units"}
+
+    def test_proxy_failure_is_logged_and_main_fetch_succeeds(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(
+            "data_pipeline.storage.cache.fetch_with_cache",
+            _fake_fetch_with_cache,
+        )
+        config = _usgs_config(tmp_path)  # fresh DB, no init_db pre-call
+
+        from data_pipeline.connectors.usgs import fetch_usgs
+        from data_pipeline.storage.parquet_store import read_raw
+        from data_pipeline.storage.parquet_store import (
+            write_raw as real_write_raw,
+        )
+
+        def flaky_write_raw(df, source_id, raw_dir):
+            if source_id == "usgs_nonrenewable_proxy":
+                raise OSError("proxy parquet disk full")
+            return real_write_raw(df, source_id, raw_dir)
+
+        monkeypatch.setattr(
+            "data_pipeline.storage.parquet_store.write_raw", flaky_write_raw
+        )
+        write_raw = real_write_raw
+        write_raw(_gcp_shaped_frame(), "gcp_fossil_co2", config.raw_dir)
+
+        result = fetch_usgs(config)
+
+        assert result.status == "success"
+        assert result.source_id == "usgs_mcs"
+        assert read_raw("usgs_nonrenewable_proxy", config.raw_dir) is None
+        main_rows = _fetch_log_rows(config.metadata_db, "usgs_mcs")
+        assert len(main_rows) == 1 and main_rows[0][1] == "success"
+        proxy_rows = _fetch_log_rows(
+            config.metadata_db, "usgs_nonrenewable_proxy"
+        )
+        assert len(proxy_rows) == 1
+        assert proxy_rows[0][1] == "error"
+        assert "proxy parquet disk full" in (proxy_rows[0][2] or "")
+
+
+class TestUSGSChain:
+    """Chain-level: proxy produces aligned world rows; metadata -> []."""
+
+    def test_chain_proxy_produces_aligned_world_output(self, tmp_path: Path):
+        from data_pipeline.storage.parquet_store import write_raw
+        from data_pipeline.transforms.chain import run_transform_chain
+
+        raw_dir = tmp_path / "raw"
+        aligned_dir = tmp_path / "aligned"
+        raw_dir.mkdir()
+        aligned_dir.mkdir()
+        df = pd.DataFrame({
+            "country_code": ["WLD", "USA", "WLD", "USA"],
+            "year": [2020, 2020, 2021, 2021],
+            "value": [100.0, 900.0, 110.0, 990.0],
+            "unit": ["resource_units"] * 4,
+            "source_id": ["usgs_nonrenewable_proxy"] * 4,
+            "source_variable": ["nonrenewable_resource_proxy"] * 4,
+        })
+        write_raw(df, "usgs_nonrenewable_proxy", raw_dir)
+
+        paths = run_transform_chain(
+            "usgs_nonrenewable_proxy",
+            raw_dir,
+            aligned_dir,
+            tmp_path / "metadata.db",
+        )
+
+        assert len(paths) == 1
+        aligned = pd.read_parquet(paths[0])
+        assert set(aligned["entity"]) == {"resources.nonrenewable_stock"}
+        assert aligned["country_code"].tolist() == ["WLD", "WLD"]
+        assert [int(y) for y in aligned["year"]] == [2020, 2021]
+        assert aligned["value"].tolist() == [100.0, 110.0]
+        assert set(aligned["unit"]) == {"resource_units"}
+        assert set(aligned["source_id"]) == {"usgs_nonrenewable_proxy"}
+        assert set(aligned["source_variable"]) == {
+            "nonrenewable_resource_proxy"
+        }
+
+    def test_chain_without_wld_row_sums_and_labels_wld(self, tmp_path: Path):
+        """No WLD row in real GCB data: fallback sums, labels 'WLD'."""
+        from data_pipeline.storage.parquet_store import write_raw
+        from data_pipeline.transforms.chain import run_transform_chain
+
+        raw_dir = tmp_path / "raw"
+        aligned_dir = tmp_path / "aligned"
+        raw_dir.mkdir()
+        aligned_dir.mkdir()
+        df = pd.DataFrame({
+            "country_code": ["USA", "CHN", "USA", "CHN"],
+            "year": [2020, 2020, 2021, 2021],
+            "value": [10.0, 20.0, 11.0, 22.0],
+            "unit": ["resource_units"] * 4,
+            "source_id": ["usgs_nonrenewable_proxy"] * 4,
+            "source_variable": ["nonrenewable_resource_proxy"] * 4,
+        })
+        write_raw(df, "usgs_nonrenewable_proxy", raw_dir)
+        paths = run_transform_chain(
+            "usgs_nonrenewable_proxy", raw_dir, aligned_dir, tmp_path / "metadata.db"
+        )
+        assert len(paths) == 1
+        aligned = pd.read_parquet(paths[0])
+        assert aligned["country_code"].tolist() == ["WLD", "WLD"]
+        assert aligned["value"].tolist() == [30.0, 33.0]
+
+    def test_chain_metadata_only_returns_empty_without_error(
+        self, tmp_path: Path
+    ):
+        from data_pipeline.storage.parquet_store import write_raw
+        from data_pipeline.transforms.chain import run_transform_chain
+
+        raw_dir = tmp_path / "raw"
+        aligned_dir = tmp_path / "aligned"
+        raw_dir.mkdir()
+        aligned_dir.mkdir()
+        write_raw(_usgs_metadata_raw(), "usgs_mcs", raw_dir)
+
+        paths = run_transform_chain(
+            "usgs_mcs", raw_dir, aligned_dir, tmp_path / "metadata.db"
+        )
+
+        assert paths == []
+        assert list(aligned_dir.glob("*.parquet")) == []

@@ -509,16 +509,92 @@ def normalize_nebel_2023(df: pd.DataFrame) -> pd.DataFrame:
 
 # ── USGS Normalizer ──────────────────────────────────────────────
 
+USGS_STANDARD_COLUMNS = [
+    "country_code",
+    "year",
+    "value",
+    "unit",
+    "source_id",
+    "source_variable",
+]
+
+
 @register_normalizer("usgs_")
 def normalize_usgs(df: pd.DataFrame) -> pd.DataFrame:
-    """Normalize USGS Mineral Commodity Summaries.
-    
-    Currently a metadata-only connector (publication page URL).
+    """Normalize USGS sources, branching on input shape.
+
+    The single ``usgs_`` registration serves both ``usgs_mcs`` (the
+    MCS PDF metadata frame) and ``usgs_nonrenewable_proxy`` (the
+    GCP-CO2 proxy frame), because ``normalize_source`` dispatches by
+    first-matching prefix and ``usgs_`` shadowed the separate proxy
+    registration. Shape, not source_id, decides the branch:
+
+    - Proxy / long-form input (a ``value`` column is present) ->
+      standard long form ``[country_code, year, value, unit,
+      source_id, source_variable]``: year/value coerced numeric,
+      nulls dropped, ISO ``country_code`` preferred over the
+      ``country`` name column, missing unit/provenance defaulted to
+      the proxy values (``resource_units`` /
+      ``usgs_nonrenewable_proxy`` / ``nonrenewable_resource_proxy``,
+      the only value-bearing USGS shape today).
+    - Metadata-only input (no ``value`` column: the connector's
+      1-row url/file_size/year/fetched_at frame) -> EMPTY frame with
+      the standard columns (the Nebel-plan empty-with-schema
+      contract). The chain gate then lands at no-output.
+
+    The historical ``fetched_at`` -> ``year`` fallback is preserved
+    and runs first: value rows without a year column derive it from
+    ``fetched_at``, and fetched_at-only frames still carry a ``year``
+    column in the empty output schema.
     """
     result = df.copy()
     if "year" not in result.columns and "fetched_at" in result.columns:
-        result["year"] = pd.to_datetime(result["fetched_at"]).dt.year
-    return result
+        result["year"] = pd.to_datetime(
+            result["fetched_at"], errors="coerce"
+        ).dt.year
+
+    if "value" not in result.columns:
+        return pd.DataFrame(columns=USGS_STANDARD_COLUMNS)
+
+    out = pd.DataFrame(index=result.index)
+    if "country_code" in result.columns:
+        out["country_code"] = result["country_code"]
+    elif "country" in result.columns:
+        out["country_code"] = result["country"]
+    else:
+        out["country_code"] = pd.Series(
+            [None] * len(result), index=result.index, dtype=object
+        )
+    if "year" in result.columns:
+        out["year"] = pd.to_numeric(result["year"], errors="coerce")
+    else:
+        out["year"] = pd.Series(
+            [None] * len(result), index=result.index, dtype=object
+        )
+    out["value"] = pd.to_numeric(result["value"], errors="coerce")
+    if "unit" in result.columns:
+        out["unit"] = (
+            result["unit"].astype(object).fillna("resource_units")
+        )
+    else:
+        out["unit"] = "resource_units"
+    if "source_id" in result.columns:
+        out["source_id"] = (
+            result["source_id"].astype(object)
+            .fillna("usgs_nonrenewable_proxy")
+        )
+    else:
+        out["source_id"] = "usgs_nonrenewable_proxy"
+    if "source_variable" in result.columns:
+        out["source_variable"] = (
+            result["source_variable"].astype(object)
+            .fillna("nonrenewable_resource_proxy")
+        )
+    else:
+        out["source_variable"] = "nonrenewable_resource_proxy"
+
+    out = out.dropna(subset=["year", "value", "country_code"])
+    return out.loc[:, USGS_STANDARD_COLUMNS].reset_index(drop=True)
 
 
 # ── Climate TRACE Normalizer ───────────────────────────────────────────
@@ -998,23 +1074,6 @@ def normalize_service_per_capita_proxy(df: pd.DataFrame) -> pd.DataFrame:
     if "value" in result.columns:
         result["value"] = pd.to_numeric(result["value"], errors="coerce")
     if "year" in result.columns and "value" in result.columns:
-        result = result.dropna(subset=["year", "value"])
-    return result
-
-
-# ── USGS Nonrenewable Proxy Normalizer ──────────────────────────────
-
-@register_normalizer("usgs_nonrenewable_proxy")
-def normalize_usgs_nonrenewable_proxy(df: pd.DataFrame) -> pd.DataFrame:
-    """Normalize USGS nonrenewable resource proxy data.
-    
-    Uses cumulative CO2 emissions as a proxy for resource depletion.
-    """
-    result = df.copy()
-    if "country" in result.columns and "country_code" not in result.columns:
-        result["country_code"] = result["country"]
-    if "year" in result.columns and "value" in result.columns:
-        result["value"] = pd.to_numeric(result["value"], errors="coerce")
         result = result.dropna(subset=["year", "value"])
     return result
 
