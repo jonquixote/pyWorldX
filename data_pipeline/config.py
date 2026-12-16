@@ -27,6 +27,7 @@ class PipelineConfig(BaseModel):
     # API keys (read from env vars at init)
     fred_api_key: Optional[str] = None
     eia_api_key: Optional[str] = None
+    comtrade_api_key: Optional[str] = None
     faostat_token: Optional[str] = None
 
     # IMF WEO entire-dataset download URL (current release; the IMF Data
@@ -44,6 +45,8 @@ class PipelineConfig(BaseModel):
             data["fred_api_key"] = os.environ.get("FRED_API_KEY")
         if not data.get("eia_api_key"):
             data["eia_api_key"] = os.environ.get("EIA_API_KEY")
+        if not data.get("comtrade_api_key"):
+            data["comtrade_api_key"] = os.environ.get("COMTRADE_API_KEY")
         if not data.get("faostat_token"):
             data["faostat_token"] = os.environ.get("FAOSTAT_TOKEN")
         # Presence-based (not falsiness-based): an explicit url (incl. ""

@@ -176,6 +176,7 @@ Set API keys in `data_pipeline/.env`:
 ```env
 FRED_API_KEY=your_key
 EIA_API_KEY=your_key
+COMTRADE_API_KEY=your_key
 FAOSTAT_TOKEN=your_token
 ```
 
