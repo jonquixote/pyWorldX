@@ -339,6 +339,78 @@ class TestNormalizeIMFWEO:
         result = normalize_imf_weo(raw)
         pd.testing.assert_frame_equal(result, raw)
 
+    def test_semantic_duplicate_years_raise(self):
+        raw = pd.DataFrame({
+            "SERIES_CODE": ["S"],
+            "COUNTRY.ID": ["AND"],
+            "2025": [1.0],
+            2025.0: [2.0],
+        })
+        with pytest.raises(ValueError, match="duplicate observations"):
+            normalize_imf_weo(raw)
+
+    def test_preexisting_temp_value_column_does_not_collide(self):
+        raw = pd.DataFrame({
+            "_weo_melted_value": [999.0],
+            "SERIES_CODE": ["S"],
+            "COUNTRY.ID": ["AND"],
+            "2024": [1.0],
+        })
+        result = normalize_imf_weo(raw)
+        assert result["value"].tolist() == [1.0]
+
+    def test_categorical_unit_and_source_do_not_crash(self):
+        raw = pd.DataFrame({
+            "SERIES_CODE": ["S"],
+            "COUNTRY.ID": ["AND"],
+            "UNIT": pd.Categorical(["Percent"]),
+            "source_id": pd.Categorical(["imf_weo"]),
+            "2024": [1.0],
+        })
+        result = normalize_imf_weo(raw)
+        assert result["unit"].tolist() == ["Percent"]
+        assert result["source_id"].tolist() == ["imf_weo"]
+
+    def test_partially_null_series_code_fills_from_source_variable(self):
+        raw = pd.DataFrame({
+            "SERIES_CODE": [None, "S2"],
+            "source_variable": ["V1", "V2"],
+            "COUNTRY.ID": ["AND", "AND"],
+            "2024": [1.0, 2.0],
+        })
+        result = normalize_imf_weo(raw)
+        assert set(result["source_variable"]) == {"V1", "S2"}
+
+    def test_all_null_series_code_keeps_source_variable_column(self):
+        raw = pd.DataFrame({
+            "SERIES_CODE": [None],
+            "COUNTRY.ID": ["AND"],
+            "2024": [1.0],
+        })
+        result = normalize_imf_weo(raw)
+        assert "source_variable" in result.columns
+        assert result["source_variable"].isna().all()
+
+    def test_all_null_country_id_falls_back_to_country_code(self):
+        raw = pd.DataFrame({
+            "SERIES_CODE": ["S"],
+            "COUNTRY.ID": [None],
+            "country_code": ["AND"],
+            "2024": [1.0],
+        })
+        result = normalize_imf_weo(raw)
+        assert result["country_code"].tolist() == ["AND"]
+
+    def test_year_00_header_and_bytes_bool_coercion(self):
+        raw = pd.DataFrame({
+            "SERIES_CODE": ["A", "B", "C"],
+            "COUNTRY.ID": ["AND"] * 3,
+            "2025.00": [b"2.5", True, "3.5"],
+        })
+        result = normalize_imf_weo(raw)
+        assert set(result["year"]) == {2025}
+        assert set(result["value"]) == {2.5, 3.5}  # bool cell dropped
+
     def test_legacy_date_input_keeps_metadata_and_adds_year(self):
         raw = pd.DataFrame({
             "Date": ["2020", "2021"],

@@ -218,6 +218,14 @@ class TestTransformChainIntegration:
              "unit": "Percent", "sheet_name": "Countries"},
         ]
 
+        # Re-running into the same aligned dir must not collapse series
+        # on the write_aligned merge dedup.
+        paths2 = run_transform_chain("imf_weo", raw_dir, aligned_dir, db_path)
+        assert len(paths2) == 1
+        rerun = pd.read_parquet(paths2[0])
+        assert len(rerun) == 2
+        assert set(rerun["source_variable"]) == {"AND.NGDPD.A", "AND.NGDP_RPCH.A"}
+
     def test_imf_weo_fetch_normalize_chain_divergent_workbook(
         self, temp_pipeline, tmp_path
     ):
@@ -281,6 +289,24 @@ class TestTransformChainIntegration:
         assert {(r.country_code, r.year) for r in result.itertuples()} == {
             ("AND", 2024), ("AND", 2025), ("G001", 2025),
         }
+        assert len(result) == 4  # both distinct G001/2025 series retained
+        exact = result.sort_values(["country_code", "source_variable", "year"])[
+            ["country_code", "year", "value", "unit", "source_variable", "sheet_name"]
+        ].to_dict("records")
+        assert exact == [
+            {"country_code": "AND", "year": 2024, "value": 10.0,
+             "unit": "Billions USD", "source_variable": "AND.NGDPD.A",
+             "sheet_name": "Countries"},
+            {"country_code": "AND", "year": 2025, "value": 11.0,
+             "unit": "Billions USD", "source_variable": "AND.NGDPD.A",
+             "sheet_name": "Countries"},
+            {"country_code": "G001", "year": 2025, "value": 3.3,
+             "unit": "unknown", "source_variable": "G001.NGDP_RPCH.A",
+             "sheet_name": "Country Groups"},
+            {"country_code": "G001", "year": 2025, "value": 105.0,
+             "unit": "Index", "source_variable": "G001.PALLFNFW.A",
+             "sheet_name": "Commodity Prices"},
+        ]
         assert hashlib.sha256(raw_path.read_bytes()).hexdigest() == raw_checksum
 
     def test_normalize_failure_in_chain_returns_empty_and_logs(
@@ -312,6 +338,67 @@ class TestTransformChainIntegration:
         finally:
             conn.close()
         assert ("normalize:imf_weo", "error") in rows
+
+    def test_standardize_failure_is_contained_per_entity(
+        self, temp_pipeline, monkeypatch
+    ):
+        """A _standardize_aligned crash skips the entity, not the run."""
+        import sqlite3
+
+        raw_dir, aligned_dir, db_path = temp_pipeline
+        pd.DataFrame({
+            "SERIES_CODE": ["AND.NGDPD.A"],
+            "COUNTRY.ID": ["AND"],
+            "2024": [1.0],
+        }).to_parquet(raw_dir / "imf_weo.parquet", index=False)
+
+        def boom(df, mapping, source_id):  # noqa: ANN001 - fake signature
+            raise RuntimeError("standardize exploded")
+
+        monkeypatch.setattr(
+            "data_pipeline.transforms.chain._standardize_aligned", boom
+        )
+        paths = run_transform_chain("imf_weo", raw_dir, aligned_dir, db_path)
+        assert paths == []
+        conn = sqlite3.connect(str(db_path))
+        try:
+            rows = conn.execute(
+                "SELECT transform_name, status FROM transform_log"
+            ).fetchall()
+        finally:
+            conn.close()
+        assert ("chain:imf_weo", "error") in rows
+
+    def test_run_all_continues_after_source_failure(
+        self, temp_pipeline, monkeypatch
+    ):
+        """run_all_transforms isolates per-source failures."""
+        raw_dir, aligned_dir, db_path = temp_pipeline
+
+        import data_pipeline.transforms.chain as chain_module
+
+        real_run = chain_module.run_transform_chain
+        calls: list[str] = []
+
+        def flaky(source_id, *args, **kwargs):
+            calls.append(source_id)
+            if source_id == "bad_source":
+                raise RuntimeError("boom")
+            return real_run(source_id, *args, **kwargs)
+
+        pd.DataFrame({
+            "SERIES_CODE": ["AND.NGDPD.A"],
+            "COUNTRY.ID": ["AND"],
+            "2024": [1.0],
+        }).to_parquet(raw_dir / "imf_weo.parquet", index=False)
+        monkeypatch.setattr(chain_module, "run_transform_chain", flaky)
+        results = chain_module.run_all_transforms(
+            raw_dir, aligned_dir, db_path,
+            source_ids=["bad_source", "imf_weo"],
+        )
+        assert calls == ["bad_source", "imf_weo"]
+        assert "bad_source" not in results
+        assert "imf_weo" in results
 
     def test_empty_raw_returns_empty(self, temp_pipeline):
         """Empty raw file should return no aligned output."""

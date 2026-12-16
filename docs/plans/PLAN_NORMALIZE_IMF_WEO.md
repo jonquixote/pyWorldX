@@ -34,7 +34,7 @@ parquet into the standard long form used by mature normalizers
 |---|---|
 | `country_code` | `COUNTRY.ID` |
 | `country` (name, if present) | `COUNTRY` |
-| `year` (int) | melted year columns matching `^\d{4}$` |
+| `year` (int) | melted year columns matching `^\d{4}$` (plus integral-float `2025.0` forms — reviewed amendment) |
 | `value` (float, nulls dropped) | melted cell values, coerced numeric |
 | `source_variable` | `SERIES_CODE` |
 | `unit` | `UNIT` if present else `"unknown"` (existing convention) |
@@ -175,7 +175,7 @@ fetch with `COUNTRY.ID="G001"` and `SERIES_CODE="G001.PALLFNFW.A"`.
   suite: **1307 passed, 1 skipped, 20 deselected**.
 - `feb9c09` — keep all touched Python modules clean under ruff `E/F/I`.
 
-Final verification after all code changes:
+Final verification after all code changes (pre-review snapshot):
 
 - `.venv/bin/python -m pytest -q`: **1307 passed, 1 skipped, 20 deselected**.
 - `.venv/bin/python -m pytest data_pipeline/tests/test_remaining_connectors.py
@@ -212,3 +212,32 @@ No live-network run was needed.
 - Remaining known limitations: series→ontology mapping (phase 2, by
   design) and the pre-existing `_standardize_aligned` behaviour for
   non-WEO sources beyond the entity fix (unchanged otherwise).
+
+### Second review round corrections
+
+- `write_aligned` dedup was `(source_id, year)` only, so re-running
+  the chain into an existing aligned dir collapsed distinct series
+  (and countries) to one row per year. Dedup keys now include
+  discriminator columns when present (`entity`, `country_code`,
+  `source_variable`, `sheet_name`, `unit`); rerun-idempotency is
+  tested. The "keyed by entity/country/year/unit" phrasing above
+  was likewise imprecise — merge key was `source_id+year`.
+- Chain guard completed: standardize/write failures are contained
+  per entity, `run_all_transforms` isolates per-source failures,
+  and error-path `record_transform` calls are best-effort (never
+  mask the original error).
+- Melt edges: semantic duplicate years (`"2025"` + `2025.0`) raise,
+  exact-label duplicates raise before any early return, temp value
+  name is collision-free, categorical unit/source_id handled,
+  partially-null `SERIES_CODE` fills per-row from
+  `source_variable`, all-null `SERIES_CODE`/`COUNTRY.ID` fallbacks
+  keep output schema stable, `2025.00` headers melt, bytes/bool
+  cells handled (bools dropped).
+- Verification at tip: full default suite **1326 passed, 1 skipped,
+  20 deselected**; normalize+chain+integration+remaining-connectors
+  targeted run **119 passed**; ruff `E/F/I` clean on touched files.
+  (Replaces the pre-review counts above.)
+- Branch hygiene note for the PR: this branch intentionally carries
+  the docs commits (`d89c51c` STATUS + this plan, `358bdd8` seven
+  follow-up plans, `45540ac` plan fixes) under the WEO code commits;
+  call this out in the PR description or split before opening.

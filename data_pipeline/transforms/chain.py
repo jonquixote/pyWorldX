@@ -244,6 +244,14 @@ def transform_derive_per_capita(
 
 # ── Transform Chain Executor ───────────────────────────────────────
 
+def _record_transform_best_effort(db_path: Path, **kwargs: Any) -> None:
+    """Record a transform outcome, never masking the original error."""
+    try:
+        record_transform(db_path, **kwargs)
+    except Exception:
+        pass
+
+
 def run_transform_chain(
     source_id: str,
     raw_dir: Path,
@@ -283,7 +291,7 @@ def run_transform_chain(
     try:
         df = normalize_source(df, source_id)
     except Exception as e:
-        record_transform(
+        _record_transform_best_effort(
             db_path,
             transform_name=f"normalize:{source_id}",
             status="error",
@@ -329,7 +337,7 @@ def run_transform_chain(
             except Exception as e:
                 # Record failure and skip this entity
                 time.time() - t0
-                record_transform(
+                _record_transform_best_effort(
                     db_path,
                     transform_name=f"{t_name}:{entity}",
                     status="error",
@@ -339,28 +347,33 @@ def run_transform_chain(
                 )
                 break
         else:
-            # All transforms succeeded — write aligned data
+            # All transforms succeeded — write aligned data. Guarded so a
+            # standardize/write failure skips this entity, not the run.
             if result_df is not None and not result_df.empty:
-                # Standardize aligned columns
-                aligned_df = _standardize_aligned(result_df, mapping, source_id)
-                
-                # Write to aligned store
-                if aligned_df is not None and not aligned_df.empty:
-                    safe_name = entity.replace(".", "_")
-                    path = write_aligned(aligned_df, safe_name, aligned_dir)
-                    written_paths.append(path)
-                    
-                    # Record success
-                    time.time() - t0
-                    record_transform(
+                try:
+                    aligned_df = _standardize_aligned(result_df, mapping, source_id)
+                    if aligned_df is not None and not aligned_df.empty:
+                        safe_name = entity.replace(".", "_")
+                        path = write_aligned(aligned_df, safe_name, aligned_dir)
+                        written_paths.append(path)
+                        _record_transform_best_effort(
+                            db_path,
+                            transform_name=f"chain:{source_id}",
+                            status="success",
+                            input_sources=source_id,
+                            output_entities=entity,
+                            records_written=len(aligned_df),
+                            started_at=datetime.now(timezone.utc).isoformat(),
+                            completed_at=datetime.now(timezone.utc).isoformat(),
+                        )
+                except Exception as e:
+                    _record_transform_best_effort(
                         db_path,
                         transform_name=f"chain:{source_id}",
-                        status="success",
+                        status="error",
                         input_sources=source_id,
                         output_entities=entity,
-                        records_written=len(aligned_df),
-                        started_at=datetime.now(timezone.utc).isoformat(),
-                        completed_at=datetime.now(timezone.utc).isoformat(),
+                        error_message=str(e),
                     )
     
     return written_paths
@@ -391,10 +404,22 @@ def run_all_transforms(
     
     results = {}
     for source_id in source_ids:
-        paths = run_transform_chain(source_id, raw_dir, aligned_dir, db_path)
+        try:
+            paths = run_transform_chain(source_id, raw_dir, aligned_dir, db_path)
+        except Exception as e:
+            # Per-source isolation: one bad source must not abort the rest.
+            _record_transform_best_effort(
+                db_path,
+                transform_name=f"chain:{source_id}",
+                status="error",
+                input_sources=source_id,
+                output_entities="",
+                error_message=str(e),
+            )
+            continue
         if paths:
             results[source_id] = paths
-    
+
     return results
 
 

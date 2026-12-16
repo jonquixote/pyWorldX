@@ -68,12 +68,18 @@ def write_aligned(
         try:
             existing = pd.read_parquet(path)
             combined = pd.concat([existing, df], ignore_index=True)
-            # Deduplicate on source_id + year (keep latest by source_id)
+            # Deduplicate on source_id + year plus any discriminator
+            # columns present, so multi-series/country aligned output
+            # (e.g. WEO) is not collapsed on re-runs (keep latest).
             if "source_id" in combined.columns and "year" in combined.columns:
-                combined = combined.drop_duplicates(
-                    subset=["source_id", "year"],
-                    keep="last",
-                )
+                subset = [
+                    c for c in (
+                        "entity", "source_id", "country_code",
+                        "source_variable", "sheet_name", "unit", "year",
+                    )
+                    if c in combined.columns
+                ]
+                combined = combined.drop_duplicates(subset=subset, keep="last")
             df = combined
         except Exception:
             pass  # If merge fails, just overwrite
