@@ -228,6 +228,48 @@ class TestIMFWEOConnectorUnit:
             "2025", "FY2025/26", "2024",
         }
 
+    def test_characterizes_raw_wide_shape_for_normalization(self, tmp_path: Path) -> None:
+        """Offline raw WEO keeps string year headers, numeric cells, and sheet provenance."""
+        local = tmp_path / "WEOOct2026all.xlsx"
+        local.write_bytes(_make_weo_xlsx())
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+        from data_pipeline.storage.parquet_store import read_raw
+
+        result = fetch_imf_weo(config, local_file=local)
+        raw = read_raw("imf_weo", config.raw_dir)
+
+        assert result.status == "success"
+        assert raw is not None
+        assert list(raw.columns) == [
+            "DATASET",
+            "SERIES_CODE",
+            "COUNTRY.ID",
+            "COUNTRY",
+            "2025",
+            "2026",
+            "LATEST_ACTUAL_ANNUAL_DATA",
+            "sheet_name",
+            "source_id",
+            "source_variable",
+        ]
+        assert raw.dtypes.astype(str).to_dict() == {
+            "DATASET": "object",
+            "SERIES_CODE": "object",
+            "COUNTRY.ID": "object",
+            "COUNTRY": "object",
+            "2025": "float64",
+            "2026": "float64",
+            "LATEST_ACTUAL_ANNUAL_DATA": "object",
+            "sheet_name": "object",
+            "source_id": "object",
+            "source_variable": "object",
+        }
+        commodity = raw.loc[raw["sheet_name"] == "Commodity Prices"].iloc[0]
+        assert commodity["COUNTRY.ID"] == "G001"
+        assert commodity["SERIES_CODE"] == "G001.PALLFNFW.A"
+
     def test_cover_sheet_rows_never_reach_raw_parquet(self, tmp_path: Path) -> None:
         local = tmp_path / "WEOOct2026all.xlsx"
         local.write_bytes(_make_weo_xlsx())

@@ -48,7 +48,9 @@ def write_aligned(
     """Write a DataFrame to the aligned Parquet store.
 
     If the entity file already exists, merges with existing data
-    (deduplicating on source_id + year).
+    (deduplicating on source_id + year plus discriminator columns
+    present in both frames, so multi-series output survives re-runs
+    and legacy-schema files update in place; latest row wins).
 
     Args:
         df: DataFrame with aligned store columns.
@@ -67,13 +69,43 @@ def write_aligned(
     if path.exists():
         try:
             existing = pd.read_parquet(path)
+            # Schema transition: incoming discriminator columns absent
+            # in the legacy file carry no series identity there, so
+            # drop legacy rows matching incoming (source_id, year)
+            # keys before merging (incoming replaces them wholesale).
+            incoming_disc = [
+                c for c in ("country_code", "source_variable", "sheet_name")
+                if c in df.columns and c not in existing.columns
+            ]
+            if (
+                incoming_disc
+                and "source_id" in existing.columns and "year" in existing.columns
+                and "source_id" in df.columns and "year" in df.columns
+            ):
+                incoming_keys = set(zip(df["source_id"], df["year"]))
+                existing = existing[
+                    ~pd.Series(
+                        list(zip(existing["source_id"], existing["year"]))
+                    ).isin(incoming_keys).to_numpy()
+                ]
             combined = pd.concat([existing, df], ignore_index=True)
-            # Deduplicate on source_id + year (keep latest by source_id)
+            # Deduplicate on source_id + year plus discriminator columns
+            # present in the INCOMING frame, so multi-series output
+            # (e.g. WEO) is not collapsed on re-runs (keep latest) and
+            # legacy-schema files (which lack the discriminators, hence
+            # NaN there after concat — their matching rows were dropped
+            # by the transition step above) update in place instead of
+            # doubling. `entity` is the file partition and `unit` an
+            # attribute, not identity: both excluded.
             if "source_id" in combined.columns and "year" in combined.columns:
-                combined = combined.drop_duplicates(
-                    subset=["source_id", "year"],
-                    keep="last",
-                )
+                subset = [
+                    c for c in (
+                        "source_id", "country_code",
+                        "source_variable", "sheet_name", "year",
+                    )
+                    if c in df.columns
+                ]
+                combined = combined.drop_duplicates(subset=subset, keep="last")
             df = combined
         except Exception:
             pass  # If merge fails, just overwrite

@@ -190,7 +190,10 @@ ONTOLOGY_MAP: dict[str, list[EntityMapping]] = {
             value_col="value",
             unit="kt_CO2",
             transforms=[
-                TransformSpec("unit_conversion", {"from_unit": "kt", "to_unit": "Mt", "factor": 0.001}),
+                TransformSpec(
+                    "unit_conversion",
+                    {"from_unit": "kt", "to_unit": "Mt", "factor": 0.001},
+                ),
                 TransformSpec("aggregate_world", {
                     "country_col": "country",
                     "world_value": "World",
@@ -1038,9 +1041,11 @@ ONTOLOGY_MAP: dict[str, list[EntityMapping]] = {
     "imf_weo": [
         EntityMapping(
             entity="imf.weo_raw",
-            year_col=None,  # Excel sheets, complex structure
-            value_col=None,
-            unit="various",
+            country_col="country_code",
+            year_col="year",
+            value_col="value",
+            unit_col="unit",
+            unit=None,  # WEO units vary by series; preserve each normalized row's unit.
             transforms=[
                 TransformSpec("imf_weo_parse"),
             ],

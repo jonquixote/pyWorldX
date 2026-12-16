@@ -9,10 +9,10 @@ The normalized data can then be processed by the transform chain.
 
 from __future__ import annotations
 
-from typing import Callable, Any
+import re
+from typing import Any, Callable
 
 import pandas as pd
-
 
 # Registry of normalizer functions by source_id prefix
 NORMALIZER_REGISTRY: dict[str, Callable[[pd.DataFrame], pd.DataFrame]] = {}
@@ -20,7 +20,9 @@ NORMALIZER_REGISTRY: dict[str, Callable[[pd.DataFrame], pd.DataFrame]] = {}
 
 def register_normalizer(prefix: str) -> Callable[[Any], Any]:
     """Decorator to register a normalizer function for a source_id prefix."""
-    def decorator(func: Callable[[pd.DataFrame], pd.DataFrame]) -> Callable[[pd.DataFrame], pd.DataFrame]:
+    def decorator(
+        func: Callable[[pd.DataFrame], pd.DataFrame],
+    ) -> Callable[[pd.DataFrame], pd.DataFrame]:
         NORMALIZER_REGISTRY[prefix] = func
         return func
     return decorator
@@ -87,7 +89,11 @@ def normalize_primap(df: pd.DataFrame) -> pd.DataFrame:
     Raw format has years as column names (1750, 1751, ...).
     """
     # Identify year columns (numeric column names)
-    year_cols = [c for c in df.columns if str(c).isdigit() or (str(c).startswith("-") and str(c)[1:].isdigit())]
+    year_cols = [
+        c
+        for c in df.columns
+        if str(c).isdigit() or (str(c).startswith("-") and str(c)[1:].isdigit())
+    ]
     
     if not year_cols:
         return df
@@ -110,7 +116,10 @@ def normalize_primap(df: pd.DataFrame) -> pd.DataFrame:
     
     result["year"] = pd.to_numeric(result["year"], errors="coerce")
     result["value"] = pd.to_numeric(result["_primap_melt_value"], errors="coerce")
-    result = result.drop(columns=[c for c in result.columns if c.startswith("_primap")], errors="ignore")
+    result = result.drop(
+        columns=[c for c in result.columns if c.startswith("_primap")],
+        errors="ignore",
+    )
     
     # Set standard columns
     if "area_(iso3)" in result.columns:
@@ -175,7 +184,10 @@ def normalize_ceds(df: pd.DataFrame) -> pd.DataFrame:
     # Clean year column (remove 'x' prefix)
     result["year"] = result["year"].str.replace("x", "").astype(int)
     result["value"] = pd.to_numeric(result["_ceds_melt_value"], errors="coerce")
-    result = result.drop(columns=[c for c in result.columns if c.startswith("_ceds")], errors="ignore")
+    result = result.drop(
+        columns=[c for c in result.columns if c.startswith("_ceds")],
+        errors="ignore",
+    )
     
     # Set standard columns
     if "units" in result.columns:
@@ -235,7 +247,10 @@ def normalize_undp(df: pd.DataFrame) -> pd.DataFrame:
     result["value"] = pd.to_numeric(result["hdi_val"], errors="coerce")
     
     # Clean up temp columns
-    result = result.drop(columns=[c for c in result.columns if c.startswith("_hdi_")], errors="ignore")
+    result = result.drop(
+        columns=[c for c in result.columns if c.startswith("_hdi_")],
+        errors="ignore",
+    )
     
     # Set standard columns
     if "iso3" in result.columns:
@@ -304,16 +319,181 @@ def normalize_eia(df: pd.DataFrame) -> pd.DataFrame:
 
 @register_normalizer("imf_")
 def normalize_imf_weo(df: pd.DataFrame) -> pd.DataFrame:
-    """Normalize IMF WEO Excel data.
-    
-    WEO data is in complex Excel format with header rows.
-    For now, pass through as metadata.
+    """Normalize wide IMF WEO sheets to standard country/year/value rows.
+
+    Only exact four-digit column headers (including integral-float forms
+    like ``2025.0``) are annual observations; ``2025.1`` is not. WEO
+    metadata stays in the raw parquet but is not carried into the
+    normalized output. Precedence: already-long input (`year` + `value`
+    present) is returned unchanged even if wide year columns also exist
+    (required for chain idempotency); otherwise the wide melt applies;
+    legacy ``Date`` handling applies only when there are no year columns.
+    Value coercion strips thousands separators/currency symbols;
+    accounting-parenthesis and percent-suffixed strings coerce to NaN
+    and are dropped.
     """
     result = df.copy()
-    # WEO data is complex Excel — metadata only for now
-    if "year" not in result.columns and "Date" in result.columns:
-        result["year"] = pd.to_numeric(result["Date"], errors="coerce")
-    return result
+    if result.columns.duplicated().any():
+        dups = sorted(
+            {str(c) for c in result.columns if list(result.columns).count(c) > 1}
+        )
+        raise ValueError(f"normalize_imf_weo: duplicate column labels: {dups}")
+    if "year" in result.columns and "value" in result.columns:
+        return result
+
+    year_cols = [
+        c for c in result.columns if re.fullmatch(r"\d{4}(\.0+)?", str(c))
+    ]
+    if not year_cols:
+        if "year" not in result.columns and "Date" in result.columns:
+            result["year"] = pd.to_numeric(result["Date"], errors="coerce")
+        return result
+
+    # Semantic duplicate years (e.g. "2025" and 2025.0 headers) would
+    # melt to duplicate observations: reject at the header level,
+    # independent of identifier columns or null patterns.
+    normalized_years = [int(str(c).split(".")[0]) for c in year_cols]
+    if len(set(normalized_years)) != len(normalized_years):
+        dup_years = sorted(
+            {y for y in normalized_years if normalized_years.count(y) > 1}
+        )
+        raise ValueError(
+            f"normalize_imf_weo: duplicate year columns after normalisation: {dup_years}"
+        )
+
+    # Series discriminator: SERIES_CODE wins; per-row nulls fill from
+    # source_variable when both are present. Presence (not non-null)
+    # decides, so empty/all-null inputs keep a stable output schema.
+    # astype(object): categorical columns reject new categories on fillna.
+    if "SERIES_CODE" in result.columns:
+        result["SERIES_CODE"] = result["SERIES_CODE"].astype(object)
+    if "SERIES_CODE" in result.columns and "source_variable" in result.columns:
+        result["SERIES_CODE"] = result["SERIES_CODE"].fillna(result["source_variable"])
+    series_col: str | None = None
+    if "SERIES_CODE" in result.columns:
+        series_col = "SERIES_CODE"
+    elif "source_variable" in result.columns:
+        series_col = "source_variable"
+    # Country id: COUNTRY.ID unless entirely null while country_code is
+    # usable (all-null COUNTRY.ID + present country_code -> fallback).
+    # Mirror of the series fill: partially-null COUNTRY.ID fills per-row
+    # from country_code (astype(object) first for categorical safety).
+    if "COUNTRY.ID" in result.columns:
+        result["COUNTRY.ID"] = result["COUNTRY.ID"].astype(object)
+        if "country_code" in result.columns:
+            result["COUNTRY.ID"] = result["COUNTRY.ID"].fillna(result["country_code"])
+    country_col: str | None = None
+    if "COUNTRY.ID" in result.columns and (
+        result["COUNTRY.ID"].notna().any() or "country_code" not in result.columns
+    ):
+        country_col = "COUNTRY.ID"
+    elif "country_code" in result.columns:
+        country_col = "country_code"
+    elif "COUNTRY.ID" in result.columns:
+        country_col = "COUNTRY.ID"
+    id_candidates = [
+        country_col,
+        "COUNTRY",
+        series_col,
+        "UNIT",
+        "source_id",
+        "sheet_name",
+    ]
+    id_cols = [c for c in id_candidates if c and c in result.columns]
+    # Melt into a temp value name (chosen collision-free): a pre-existing
+    # "value" column (hybrid input) would otherwise collide.
+    temp_value = "_weo_melted_value"
+    counter = 1
+    while temp_value in result.columns:
+        counter += 1
+        temp_value = f"_weo_melted_value_{counter}"
+    result = result.melt(
+        id_vars=id_cols,
+        value_vars=year_cols,
+        var_name="year",
+        value_name=temp_value,
+    )
+    result["year"] = pd.to_numeric(result["year"], errors="raise").astype("int64")
+    raw_values = result[temp_value]
+    if (
+        raw_values.dtype == object
+        or str(raw_values.dtype) in ("bool", "category")
+        or pd.api.types.is_string_dtype(raw_values)
+        or pd.api.types.is_extension_array_dtype(raw_values)
+    ):
+
+        def _clean_value(v: object) -> object:
+            if isinstance(v, bool):
+                return None
+            if isinstance(v, bytes):
+                try:
+                    v = v.decode()
+                except UnicodeDecodeError:
+                    return v
+            if isinstance(v, str):
+                return (
+                    v.replace(",", "").replace("$", "")
+                    .replace("€", "").replace("£", "")
+                )
+            return v
+
+        raw_values = raw_values.astype(object).map(_clean_value)
+    result["value"] = pd.to_numeric(raw_values, errors="coerce").astype(float)
+    result = result.dropna(subset=["value"])
+    result = result[~result["value"].isin([float("inf"), float("-inf")])]
+    result = result.drop(columns=[temp_value])
+    # Semantic duplicates (e.g. "2025" and 2025.0 headers) melt to
+    # duplicate observations: fail loudly instead of emitting dup keys.
+    dup_keys = [
+        c for c in [country_col, series_col, "year", "sheet_name"]
+        if c and c in result.columns
+    ]
+    if len(dup_keys) >= 2 and result.duplicated(subset=dup_keys).any():
+        dup_rows = result.loc[
+            result.duplicated(subset=dup_keys), dup_keys
+        ].head(3)
+        raise ValueError(
+            f"normalize_imf_weo: duplicate observations for {dup_keys}: "
+            f"{dup_rows.to_dict('records')}"
+        )
+
+    result = result.rename(columns={
+        "COUNTRY.ID": "country_code",
+        "COUNTRY": "country",
+        "SERIES_CODE": "source_variable",
+        "UNIT": "unit",
+    })
+    if "unit" not in result.columns:
+        result["unit"] = "unknown"
+    else:
+        # astype(object): categorical columns reject new categories on setitem.
+        result["unit"] = result["unit"].astype(object).fillna("unknown")
+        result["unit"] = result["unit"].where(
+            result["unit"].astype(str).str.strip() != "", "unknown"
+        )
+    if "source_id" not in result.columns:
+        result["source_id"] = "imf_weo"
+    else:
+        result["source_id"] = result["source_id"].astype(object).fillna("imf_weo")
+        result["source_id"] = result["source_id"].where(
+            result["source_id"].astype(str).str.strip() != "", "imf_weo"
+        )
+
+    output_cols = [
+        c
+        for c in [
+            "country_code",
+            "country",
+            "year",
+            "value",
+            "source_variable",
+            "unit",
+            "source_id",
+            "sheet_name",
+        ]
+        if c in result.columns
+    ]
+    return result.loc[:, output_cols].reset_index(drop=True)
 
 
 # ── Nebel 2023 Normalizer ────────────────────────────────────────
@@ -355,7 +535,11 @@ def normalize_climate_trace(df: pd.DataFrame) -> pd.DataFrame:
     
     if not year_cols:
         # Try to find any year-like columns
-        year_cols = [c for c in df.columns if any(str(c).startswith(str(y)) for y in range(2015, 2030))]
+        year_cols = [
+            c
+            for c in df.columns
+            if any(str(c).startswith(str(y)) for y in range(2015, 2030))
+        ]
     
     if not year_cols:
         return df
@@ -379,7 +563,10 @@ def normalize_climate_trace(df: pd.DataFrame) -> pd.DataFrame:
     # Extract year from column name
     result["year"] = result["year"].str.extract(r"(\d{4})").astype(int)
     result["value"] = pd.to_numeric(result["_ct_melt_value"], errors="coerce")
-    result = result.drop(columns=[c for c in result.columns if c.startswith("_ct")], errors="ignore")
+    result = result.drop(
+        columns=[c for c in result.columns if c.startswith("_ct")],
+        errors="ignore",
+    )
     
     result["unit"] = "Mt_CO2e"
     result["country_code"] = "Global"
@@ -644,7 +831,9 @@ def normalize_oecd(df: pd.DataFrame) -> pd.DataFrame:
     
     # Map REF_AREA indices to ISO3 codes
     if "REF_AREA" in result.columns:
-        result["country_code"] = result["REF_AREA"].map(OECD_COUNTRY_CODES).fillna(result["REF_AREA"])
+        result["country_code"] = result["REF_AREA"].map(OECD_COUNTRY_CODES).fillna(
+            result["REF_AREA"]
+        )
     
     # Map TIME_PERIOD indices to actual years
     if "TIME_PERIOD" in result.columns:

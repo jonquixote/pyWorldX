@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import tempfile
 from pathlib import Path
 
 import pandas as pd
 import pytest
 
-from data_pipeline.transforms.chain import run_transform_chain, run_all_transforms
+from data_pipeline.alignment.map import get_mappings
 from data_pipeline.storage.metadata_db import init_db
+from data_pipeline.transforms.chain import run_all_transforms, run_transform_chain
 
 
 @pytest.fixture
@@ -130,7 +132,338 @@ class TestTransformChainIntegration:
         result = pd.read_parquet(paths[0])
         assert len(result) == 2  # 2 years
         assert result[result["year"] == 2020]["value"].iloc[0] == pytest.approx(310.0)
-    
+
+    def test_imf_weo_wide_raw_through_chain(self, temp_pipeline):
+        """WEO raw metadata melts into aligned values without changing raw parquet."""
+        raw_dir, aligned_dir, db_path = temp_pipeline
+        raw = pd.DataFrame({
+            "DATASET": ["IMF.RES:WEO(9.0.0)"] * 3,
+            "SERIES_CODE": [
+                "AND.NGDP_RPCH.A",
+                "USA.NGDPD.A",
+                "G001.PALLFNFW.A",
+            ],
+            "COUNTRY.ID": ["AND", "USA", "G001"],
+            "COUNTRY": ["Andorra", "United States", "World"],
+            "UNIT": ["Percent", "Billions USD", "Index"],
+            "2024": [1.5, 100.0, 100.0],
+            "2025": [2.5, None, 110.0],
+            "sheet_name": ["Countries", "Countries", "Commodity Prices"],
+            "source_id": ["imf_weo"] * 3,
+            "source_variable": ["imf_weo"] * 3,
+        })
+        raw_path = raw_dir / "imf_weo.parquet"
+        raw.to_parquet(raw_path, index=False)
+        raw_checksum = hashlib.sha256(raw_path.read_bytes()).hexdigest()
+
+        paths = run_transform_chain("imf_weo", raw_dir, aligned_dir, db_path)
+
+        mapping = get_mappings("imf_weo")[0]
+        assert mapping.year_col == "year"
+        assert mapping.value_col == "value"
+        assert mapping.country_col == "country_code"
+        assert mapping.unit is None
+        assert len(paths) == 1
+        result = pd.read_parquet(paths[0])
+        observations = result.sort_values(["country_code", "year"])[
+            ["country_code", "year", "value", "unit"]
+        ].to_dict("records")
+        assert observations == [
+            {"country_code": "AND", "year": 2024, "value": 1.5, "unit": "Percent"},
+            {"country_code": "AND", "year": 2025, "value": 2.5, "unit": "Percent"},
+            {"country_code": "G001", "year": 2024, "value": 100.0, "unit": "Index"},
+            {"country_code": "G001", "year": 2025, "value": 110.0, "unit": "Index"},
+            {
+                "country_code": "USA",
+                "year": 2024,
+                "value": 100.0,
+                "unit": "Billions USD",
+            },
+        ]
+        assert paths[0].name == "imf_weo_raw.parquet"
+        assert set(result["entity"]) == {"imf.weo_raw"}
+        assert set(result["source_variable"]) == {
+            "AND.NGDP_RPCH.A", "USA.NGDPD.A", "G001.PALLFNFW.A",
+        }
+        assert hashlib.sha256(raw_path.read_bytes()).hexdigest() == raw_checksum
+        pd.testing.assert_frame_equal(pd.read_parquet(raw_path), raw)
+
+    def test_imf_weo_two_series_same_country_year_stay_distinguishable(
+        self, temp_pipeline
+    ):
+        """Multi-series aligned rows keep their series discriminator."""
+        raw_dir, aligned_dir, db_path = temp_pipeline
+        raw = pd.DataFrame({
+            "SERIES_CODE": ["AND.NGDPD.A", "AND.NGDP_RPCH.A"],
+            "COUNTRY.ID": ["AND", "AND"],
+            "COUNTRY": ["Andorra", "Andorra"],
+            "UNIT": ["Billions USD", "Percent"],
+            "2024": [10.0, 2.0],
+            "sheet_name": ["Countries", "Countries"],
+            "source_id": ["imf_weo"] * 2,
+        })
+        raw.to_parquet(raw_dir / "imf_weo.parquet", index=False)
+
+        paths = run_transform_chain("imf_weo", raw_dir, aligned_dir, db_path)
+        assert len(paths) == 1
+        result = pd.read_parquet(paths[0])
+        assert set(result["entity"]) == {"imf.weo_raw"}
+        rows = result.sort_values("source_variable")[
+            ["source_variable", "value", "unit", "sheet_name"]
+        ].to_dict("records")
+        assert rows == [
+            {"source_variable": "AND.NGDPD.A", "value": 10.0,
+             "unit": "Billions USD", "sheet_name": "Countries"},
+            {"source_variable": "AND.NGDP_RPCH.A", "value": 2.0,
+             "unit": "Percent", "sheet_name": "Countries"},
+        ]
+
+        # Re-running into the same aligned dir must not collapse series
+        # on the write_aligned merge dedup.
+        paths2 = run_transform_chain("imf_weo", raw_dir, aligned_dir, db_path)
+        assert len(paths2) == 1
+        rerun = pd.read_parquet(paths2[0])
+        assert len(rerun) == 2
+        assert set(rerun["source_variable"]) == {"AND.NGDPD.A", "AND.NGDP_RPCH.A"}
+
+    def test_imf_weo_fetch_normalize_chain_divergent_workbook(
+        self, temp_pipeline, tmp_path
+    ):
+        """Fetch divergent real-shaped workbook -> normalize -> chain."""
+        raw_dir, aligned_dir, db_path = temp_pipeline
+        local = tmp_path / "WEOOct2026all.xlsx"
+        with pd.ExcelWriter(local, engine="openpyxl") as writer:
+            pd.DataFrame({
+                "DATASET": ["IMF.RES:WEO(9.0.0)"],
+                "SERIES_CODE": ["AND.NGDPD.A"],
+                "COUNTRY.ID": ["AND"],
+                "COUNTRY": ["Andorra"],
+                "METHODOLOGY.ID": ["WEO"],
+                "UNIT": ["Billions USD"],
+                2024: [10.0],
+                "2025": [11.0],
+            }).to_excel(writer, sheet_name="Countries", index=False)
+            pd.DataFrame({
+                "DATASET": ["IMF.RES:WEO(9.0.0)"],
+                "SERIES_CODE": ["G001.NGDP_RPCH.A"],
+                "COUNTRY.ID": ["G001"],
+                "COUNTRY": ["World"],
+                "METHODOLOGY": ["WEO"],
+                "2025": [3.3],
+            }).to_excel(writer, sheet_name="Country Groups", index=False)
+            pd.DataFrame({
+                "DATASET": ["IMF.RES:WEO(9.0.0)"],
+                "SERIES_CODE": ["G001.PALLFNFW.A"],
+                "COUNTRY.ID": ["G001"],
+                "COUNTRY": ["World"],
+                "METHODOLOGY": ["WEO"],
+                "UNIT": ["Index"],
+                "2025": [105.0],
+            }).to_excel(writer, sheet_name="Commodity Prices", index=False)
+
+        from data_pipeline.config import PipelineConfig
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+        from data_pipeline.storage.parquet_store import read_raw
+        from data_pipeline.transforms.normalize import normalize_source
+
+        config = PipelineConfig(
+            raw_dir=raw_dir, aligned_dir=aligned_dir,
+            cache_dir=tmp_path / "cache", metadata_db=db_path,
+            imf_weo_url="https://example.test/WEOOct2026all.xlsx",
+        )
+        fetched = fetch_imf_weo(config, local_file=local)
+        assert fetched.status == "success"
+        raw_path = raw_dir / "imf_weo.parquet"
+        raw_checksum = hashlib.sha256(raw_path.read_bytes()).hexdigest()
+
+        normalized = normalize_source(read_raw("imf_weo", raw_dir), "imf_weo")
+        assert not any(c.startswith("METHODOLOGY") for c in normalized.columns)
+        assert set(normalized["year"]) == {2024, 2025}
+        groups = normalized[normalized["sheet_name"] == "Country Groups"]
+        assert set(groups["unit"]) == {"unknown"}  # UNIT absent on that sheet
+
+        paths = run_transform_chain("imf_weo", raw_dir, aligned_dir, db_path)
+        assert len(paths) == 1
+        result = pd.read_parquet(paths[0])
+        assert set(result["entity"]) == {"imf.weo_raw"}
+        assert {(r.country_code, r.year) for r in result.itertuples()} == {
+            ("AND", 2024), ("AND", 2025), ("G001", 2025),
+        }
+        assert len(result) == 4  # both distinct G001/2025 series retained
+        exact = result.sort_values(["country_code", "source_variable", "year"])[
+            ["country_code", "year", "value", "unit", "source_variable", "sheet_name"]
+        ].to_dict("records")
+        assert exact == [
+            {"country_code": "AND", "year": 2024, "value": 10.0,
+             "unit": "Billions USD", "source_variable": "AND.NGDPD.A",
+             "sheet_name": "Countries"},
+            {"country_code": "AND", "year": 2025, "value": 11.0,
+             "unit": "Billions USD", "source_variable": "AND.NGDPD.A",
+             "sheet_name": "Countries"},
+            {"country_code": "G001", "year": 2025, "value": 3.3,
+             "unit": "unknown", "source_variable": "G001.NGDP_RPCH.A",
+             "sheet_name": "Country Groups"},
+            {"country_code": "G001", "year": 2025, "value": 105.0,
+             "unit": "Index", "source_variable": "G001.PALLFNFW.A",
+             "sheet_name": "Commodity Prices"},
+        ]
+        assert hashlib.sha256(raw_path.read_bytes()).hexdigest() == raw_checksum
+
+        # Rerun into the same aligned dir: rows must not collapse/duplicate.
+        paths2 = run_transform_chain("imf_weo", raw_dir, aligned_dir, db_path)
+        assert len(paths2) == 1
+        rerun = pd.read_parquet(paths2[0])
+        assert len(rerun) == 4
+        assert set(rerun["source_variable"]) == {
+            "AND.NGDPD.A", "G001.NGDP_RPCH.A", "G001.PALLFNFW.A",
+        }
+
+    def test_normalize_failure_in_chain_returns_empty_and_logs(
+        self, temp_pipeline, monkeypatch
+    ):
+        """A normalizer crash is contained per-source, not propagated."""
+        import sqlite3
+
+        raw_dir, aligned_dir, db_path = temp_pipeline
+        pd.DataFrame({
+            "SERIES_CODE": ["AND.NGDPD.A"],
+            "COUNTRY.ID": ["AND"],
+            "2024": [1.0],
+        }).to_parquet(raw_dir / "imf_weo.parquet", index=False)
+
+        def boom(df, source_id):  # noqa: ANN001 - fake signature
+            raise RuntimeError("normalize exploded")
+
+        monkeypatch.setattr(
+            "data_pipeline.transforms.normalize.normalize_source", boom
+        )
+        paths = run_transform_chain("imf_weo", raw_dir, aligned_dir, db_path)
+        assert paths == []
+        conn = sqlite3.connect(str(db_path))
+        try:
+            rows = conn.execute(
+                "SELECT transform_name, status FROM transform_log"
+            ).fetchall()
+        finally:
+            conn.close()
+        assert ("normalize:imf_weo", "error") in rows
+
+    def test_standardize_failure_is_contained_per_entity(
+        self, temp_pipeline, monkeypatch
+    ):
+        """A _standardize_aligned crash skips the entity, not the run."""
+        import sqlite3
+
+        raw_dir, aligned_dir, db_path = temp_pipeline
+        pd.DataFrame({
+            "SERIES_CODE": ["AND.NGDPD.A"],
+            "COUNTRY.ID": ["AND"],
+            "2024": [1.0],
+        }).to_parquet(raw_dir / "imf_weo.parquet", index=False)
+
+        def boom(df, mapping, source_id):  # noqa: ANN001 - fake signature
+            raise RuntimeError("standardize exploded")
+
+        monkeypatch.setattr(
+            "data_pipeline.transforms.chain._standardize_aligned", boom
+        )
+        paths = run_transform_chain("imf_weo", raw_dir, aligned_dir, db_path)
+        assert paths == []
+        conn = sqlite3.connect(str(db_path))
+        try:
+            rows = conn.execute(
+                "SELECT transform_name, status FROM transform_log"
+            ).fetchall()
+        finally:
+            conn.close()
+        assert ("chain:imf_weo", "error") in rows
+
+    def test_run_all_continues_after_source_failure(
+        self, temp_pipeline, monkeypatch
+    ):
+        """run_all_transforms isolates per-source failures."""
+        raw_dir, aligned_dir, db_path = temp_pipeline
+
+        import data_pipeline.transforms.chain as chain_module
+
+        real_run = chain_module.run_transform_chain
+        calls: list[str] = []
+
+        def flaky(source_id, *args, **kwargs):
+            calls.append(source_id)
+            if source_id == "bad_source":
+                raise RuntimeError("boom")
+            return real_run(source_id, *args, **kwargs)
+
+        pd.DataFrame({
+            "SERIES_CODE": ["AND.NGDPD.A"],
+            "COUNTRY.ID": ["AND"],
+            "2024": [1.0],
+        }).to_parquet(raw_dir / "imf_weo.parquet", index=False)
+        monkeypatch.setattr(chain_module, "run_transform_chain", flaky)
+        results = chain_module.run_all_transforms(
+            raw_dir, aligned_dir, db_path,
+            source_ids=["bad_source", "imf_weo"],
+        )
+        assert calls == ["bad_source", "imf_weo"]
+        assert "bad_source" not in results
+        assert "imf_weo" in results
+        import sqlite3
+
+        conn = sqlite3.connect(str(db_path))
+        try:
+            rows = conn.execute(
+                "SELECT transform_name, status, input_sources FROM transform_log"
+            ).fetchall()
+        finally:
+            conn.close()
+        assert ("chain:bad_source", "error", "bad_source") in rows
+
+    def test_corrupt_raw_and_db_are_contained_for_direct_callers(
+        self, temp_pipeline
+    ):
+        """read_raw/init_db failures return [] for direct callers too."""
+        raw_dir, aligned_dir, db_path = temp_pipeline
+        (raw_dir / "imf_weo.parquet").parent.mkdir(parents=True, exist_ok=True)
+        (raw_dir / "imf_weo.parquet").write_bytes(b"not parquet")
+        assert run_transform_chain("imf_weo", raw_dir, aligned_dir, db_path) == []
+
+        pd.DataFrame({
+            "SERIES_CODE": ["AND.NGDPD.A"],
+            "COUNTRY.ID": ["AND"],
+            "2024": [1.0],
+        }).to_parquet(raw_dir / "imf_weo.parquet", index=False)
+        db_as_dir = aligned_dir / "db-is-a-dir"
+        db_as_dir.mkdir(parents=True, exist_ok=True)
+        assert (
+            run_transform_chain("imf_weo", raw_dir, aligned_dir, db_as_dir) == []
+        )
+
+    def test_best_effort_record_warns_cleanly(self, temp_pipeline, monkeypatch, caplog):
+        """A failing record_transform warns (no logging-formatter error)."""
+        import logging
+
+        import data_pipeline.transforms.chain as chain_module
+
+        _raw_dir, _aligned_dir, db_path = temp_pipeline
+
+        def boom(*args: object, **kwargs: object) -> None:
+            raise RuntimeError("db exploded")
+
+        monkeypatch.setattr(chain_module, "record_transform", boom)
+        with caplog.at_level(logging.WARNING, logger=chain_module.__name__):
+            chain_module._record_transform_best_effort(  # noqa: SLF001 - private helper under test
+                db_path,
+                transform_name="chain:imf_weo",
+                status="error",
+                input_sources="imf_weo",
+                output_entities="imf.weo_raw",
+                error_message="x",
+            )
+        assert "record_transform failed" in caplog.text
+        assert "chain:imf_weo" in caplog.text
+        assert "Logging error" not in caplog.text
+
     def test_empty_raw_returns_empty(self, temp_pipeline):
         """Empty raw file should return no aligned output."""
         raw_dir, aligned_dir, db_path = temp_pipeline

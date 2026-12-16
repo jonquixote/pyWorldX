@@ -6,6 +6,7 @@ and writes aligned Parquet to the aligned store.
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -14,7 +15,7 @@ import pandas as pd
 from data_pipeline.alignment.map import EntityMapping, get_mappings
 from data_pipeline.storage.metadata_db import init_db, record_transform
 from data_pipeline.storage.parquet_store import read_raw, write_aligned
-
+from data_pipeline.transforms.normalize import normalize_imf_weo
 
 # Registry of available transform functions
 TRANSFORM_REGISTRY: dict[str, Callable] = {}
@@ -153,10 +154,8 @@ def transform_imf_weo_parse(
     mapping: EntityMapping,
     **kwargs: Any,
 ) -> pd.DataFrame:
-    """Parse IMF WEO Excel sheets (placeholder — complex structure)."""
-    # IMF WEO data is in raw Excel format with header rows
-    # For now, return as-is — full parsing needs domain knowledge
-    return df
+    """Parse IMF WEO sheets through the shared wide-to-long normalizer."""
+    return normalize_imf_weo(df)
 
 
 @register_transform("nebel_2023_parse")
@@ -246,6 +245,22 @@ def transform_derive_per_capita(
 
 # ── Transform Chain Executor ───────────────────────────────────────
 
+def _record_transform_best_effort(db_path: Path, **kwargs: Any) -> None:
+    """Record a transform outcome, never masking the original error.
+
+    Logging failures are swallowed (the caller is already handling a
+    more important failure) but warned, not silent.
+    """
+    try:
+        record_transform(db_path, **kwargs)
+    except Exception:
+        logging.getLogger(__name__).warning(
+            "record_transform failed (best-effort logging) for %s",
+            kwargs.get("transform_name"),
+            exc_info=True,
+        )
+
+
 def run_transform_chain(
     source_id: str,
     raw_dir: Path,
@@ -274,14 +289,37 @@ def run_transform_chain(
     if not mappings:
         return []
     
-    # Read raw data
-    df = read_raw(source_id, raw_dir)
+    # Read raw data (guarded: corrupt parquet must not abort direct callers)
+    try:
+        df = read_raw(source_id, raw_dir)
+    except Exception as e:
+        _record_transform_best_effort(
+            db_path,
+            transform_name=f"read:{source_id}",
+            status="error",
+            input_sources=source_id,
+            output_entities=", ".join(m.entity for m in mappings),
+            error_message=str(e),
+        )
+        return []
     if df is None or df.empty:
         return []
 
-    # Normalize raw connector output to standard format
+    # Normalize raw connector output to standard format. Guarded: a
+    # normalizer failure for one source must not abort the whole run.
     from data_pipeline.transforms.normalize import normalize_source
-    df = normalize_source(df, source_id)
+    try:
+        df = normalize_source(df, source_id)
+    except Exception as e:
+        _record_transform_best_effort(
+            db_path,
+            transform_name=f"normalize:{source_id}",
+            status="error",
+            input_sources=source_id,
+            output_entities=", ".join(m.entity for m in mappings),
+            error_message=str(e),
+        )
+        return []
 
     # Check if at least one mapping has columns present in the data
     has_valid_mapping = False
@@ -295,7 +333,18 @@ def run_transform_chain(
     if not has_valid_mapping or df.empty:
         return []
 
-    init_db(db_path)
+    try:
+        init_db(db_path)
+    except Exception as e:
+        _record_transform_best_effort(
+            db_path,
+            transform_name=f"init:{source_id}",
+            status="error",
+            input_sources=source_id,
+            output_entities=", ".join(m.entity for m in mappings),
+            error_message=str(e),
+        )
+        return []
     written_paths = []
     
     for mapping in mappings:
@@ -319,7 +368,7 @@ def run_transform_chain(
             except Exception as e:
                 # Record failure and skip this entity
                 time.time() - t0
-                record_transform(
+                _record_transform_best_effort(
                     db_path,
                     transform_name=f"{t_name}:{entity}",
                     status="error",
@@ -329,28 +378,33 @@ def run_transform_chain(
                 )
                 break
         else:
-            # All transforms succeeded — write aligned data
+            # All transforms succeeded — write aligned data. Guarded so a
+            # standardize/write failure skips this entity, not the run.
             if result_df is not None and not result_df.empty:
-                # Standardize aligned columns
-                aligned_df = _standardize_aligned(result_df, mapping, source_id)
-                
-                # Write to aligned store
-                if aligned_df is not None and not aligned_df.empty:
-                    safe_name = entity.replace(".", "_")
-                    path = write_aligned(aligned_df, safe_name, aligned_dir)
-                    written_paths.append(path)
-                    
-                    # Record success
-                    time.time() - t0
-                    record_transform(
+                try:
+                    aligned_df = _standardize_aligned(result_df, mapping, source_id)
+                    if aligned_df is not None and not aligned_df.empty:
+                        safe_name = entity.replace(".", "_")
+                        path = write_aligned(aligned_df, safe_name, aligned_dir)
+                        written_paths.append(path)
+                        _record_transform_best_effort(
+                            db_path,
+                            transform_name=f"chain:{source_id}",
+                            status="success",
+                            input_sources=source_id,
+                            output_entities=entity,
+                            records_written=len(aligned_df),
+                            started_at=datetime.now(timezone.utc).isoformat(),
+                            completed_at=datetime.now(timezone.utc).isoformat(),
+                        )
+                except Exception as e:
+                    _record_transform_best_effort(
                         db_path,
                         transform_name=f"chain:{source_id}",
-                        status="success",
+                        status="error",
                         input_sources=source_id,
                         output_entities=entity,
-                        records_written=len(aligned_df),
-                        started_at=datetime.now(timezone.utc).isoformat(),
-                        completed_at=datetime.now(timezone.utc).isoformat(),
+                        error_message=str(e),
                     )
     
     return written_paths
@@ -381,10 +435,22 @@ def run_all_transforms(
     
     results = {}
     for source_id in source_ids:
-        paths = run_transform_chain(source_id, raw_dir, aligned_dir, db_path)
+        try:
+            paths = run_transform_chain(source_id, raw_dir, aligned_dir, db_path)
+        except Exception as e:
+            # Per-source isolation: one bad source must not abort the rest.
+            _record_transform_best_effort(
+                db_path,
+                transform_name=f"chain:{source_id}",
+                status="error",
+                input_sources=source_id,
+                output_entities="",
+                error_message=str(e),
+            )
+            continue
         if paths:
             results[source_id] = paths
-    
+
     return results
 
 
@@ -403,8 +469,10 @@ def _standardize_aligned(
     if value_col and value_col not in df.columns:
         return pd.DataFrame()  # Skip this entity
     
-    aligned = pd.DataFrame()
-    
+    # Index-aligned construction: scalar assignment on an empty frame
+    # creates a 0-row column and later Series assignments fill NaN.
+    aligned = pd.DataFrame(index=df.index)
+
     # Entity name
     aligned["entity"] = mapping.entity
     
@@ -435,7 +503,17 @@ def _standardize_aligned(
     # Country if applicable
     if mapping.country_col and mapping.country_col in df.columns:
         aligned["country_code"] = df[mapping.country_col]
-    
+
+    # Series discriminator(s) carried through when present: WEO is
+    # multi-series per country/year, and aligned rows would otherwise
+    # be indistinguishable. Opportunistic carry-through for ANY source
+    # whose frame carries these columns (aligned schema is therefore
+    # input-dependent for shared entities; see plan appendix).
+    if "source_variable" in df.columns:
+        aligned["source_variable"] = df["source_variable"]
+    if "sheet_name" in df.columns:
+        aligned["sheet_name"] = df["sheet_name"]
+
     # Drop rows with missing year or value
     if "year" in aligned.columns and "value" in aligned.columns:
         aligned = aligned.dropna(subset=["year", "value"])
