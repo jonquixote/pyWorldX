@@ -687,19 +687,93 @@ class TestManualConnectorsOffline:
             {"count": 1, "data": [{"period": "2020", "primaryValue": 123.0}], "error": ""},
             {"count": 0, "data": [], "error": ""},
         ])
+        calls: list[dict] = []
+
+        def fake_get(
+            url: str,
+            params: dict | None = None,
+            headers: dict | None = None,
+            timeout: object = None,
+        ) -> _FakeResponse:
+            calls.append({"url": url, "params": params, "headers": headers})
+            return _FakeResponse(next(payloads))
+
         monkeypatch.setattr(
-            "data_pipeline.connectors.un_comtrade.requests.get",
-            lambda url, params=None, timeout=None: _FakeResponse(next(payloads)),
+            "data_pipeline.connectors.un_comtrade.requests.get", fake_get
         )
         from data_pipeline.connectors.un_comtrade import fetch_comtrade
 
-        config = _config(tmp_path)
+        config = _config(tmp_path, comtrade_api_key="test-key")
         ok = fetch_comtrade(config)
         assert ok.status == "success" and ok.records_fetched == 1
+        # Key travels only in the subscription-key header, never params.
+        assert calls[0]["headers"] == {"Ocp-Apim-Subscription-Key": "test-key"}
+        assert calls[0]["params"] == {"period": "1990:2024", "reporterCode": "all"}
         df = read_raw("comtrade_ALL", tmp_path / "raw")
         assert df is not None and df["primaryValue"].iloc[0] == 123.0
         empty = fetch_comtrade(config)
         assert empty.status == "skipped"
+        assert calls[1]["headers"] == {"Ocp-Apim-Subscription-Key": "test-key"}
+
+    def test_comtrade_missing_key_no_network(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("COMTRADE_API_KEY", raising=False)
+
+        def fail_get(url: object, **kwargs: object) -> None:
+            raise AssertionError("network must not be called without a key")
+
+        monkeypatch.setattr("data_pipeline.connectors.un_comtrade.requests.get", fail_get)
+        from data_pipeline.connectors.un_comtrade import fetch_comtrade
+
+        result = fetch_comtrade(_config(tmp_path))
+        assert result.status == "error"
+        assert "COMTRADE_API_KEY" in (result.error_message or "")
+
+    def test_comtrade_config_explicit_beats_env_and_env_fallback(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("COMTRADE_API_KEY", "env-key")
+        explicit = _config(tmp_path, comtrade_api_key="explicit-key")
+        assert explicit.comtrade_api_key == "explicit-key"
+        from_env = _config(tmp_path)
+        assert from_env.comtrade_api_key == "env-key"
+
+        monkeypatch.delenv("COMTRADE_API_KEY", raising=False)
+        assert _config(tmp_path).comtrade_api_key is None
+
+    def test_comtrade_error_message_scrubs_key_from_result_and_log(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Defense in depth: the key is sent as a header (never in the
+        # URL), but a 401 message embedding a credential must still be
+        # scrubbed before it lands in the result or fetch_log.
+        secret = "comtrade-secret-789"
+
+        def fake_get(
+            url: str,
+            params: dict | None = None,
+            headers: dict | None = None,
+            timeout: object = None,
+        ) -> None:
+            raise requests.HTTPError(
+                "401 Client Error: Unauthorized for url: "
+                "https://comtradeapi.un.org/data/v1/get/C/A/ALL"
+                f"?period=1990:2024&subscription-key={secret}"
+            )
+
+        monkeypatch.setattr("data_pipeline.connectors.un_comtrade.requests.get", fake_get)
+        from data_pipeline.connectors.un_comtrade import fetch_comtrade
+
+        config = _config(tmp_path, comtrade_api_key=secret)
+        result = fetch_comtrade(config)
+        assert result.status == "error"
+        assert secret not in (result.error_message or "")
+        assert "subscription-key=REDACTED" in (result.error_message or "")
+        rows = _fetch_rows(config.metadata_db)
+        assert len(rows) == 1 and rows[0][1] == "error"
+        assert secret not in (rows[0][2] or "")
+        assert "subscription-key=REDACTED" in (rows[0][2] or "")
 
     def test_comtrade_error_is_logged_on_fresh_db(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -710,7 +784,9 @@ class TestManualConnectorsOffline:
         monkeypatch.setattr("data_pipeline.connectors.un_comtrade.requests.get", fail_get)
         from data_pipeline.connectors.un_comtrade import fetch_comtrade
 
-        config = _config(tmp_path)  # fresh DB, no init_db
+        config = _config(  # fresh DB, no init_db
+            tmp_path, comtrade_api_key="test-key"
+        )
         result = fetch_comtrade(config)
         assert result.status == "error"
         rows = _fetch_rows(config.metadata_db)
