@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import tempfile
 from pathlib import Path
 
 import pandas as pd
 import pytest
 
-from data_pipeline.transforms.chain import run_transform_chain, run_all_transforms
+from data_pipeline.alignment.map import get_mappings
 from data_pipeline.storage.metadata_db import init_db
+from data_pipeline.transforms.chain import run_all_transforms, run_transform_chain
 
 
 @pytest.fixture
@@ -130,7 +132,58 @@ class TestTransformChainIntegration:
         result = pd.read_parquet(paths[0])
         assert len(result) == 2  # 2 years
         assert result[result["year"] == 2020]["value"].iloc[0] == pytest.approx(310.0)
-    
+
+    def test_imf_weo_wide_raw_through_chain(self, temp_pipeline):
+        """WEO raw metadata melts into aligned values without changing raw parquet."""
+        raw_dir, aligned_dir, db_path = temp_pipeline
+        raw = pd.DataFrame({
+            "DATASET": ["IMF.RES:WEO(9.0.0)"] * 3,
+            "SERIES_CODE": [
+                "AND.NGDP_RPCH.A",
+                "USA.NGDPD.A",
+                "G001.PALLFNFW.A",
+            ],
+            "COUNTRY.ID": ["AND", "USA", "G001"],
+            "COUNTRY": ["Andorra", "United States", "World"],
+            "UNIT": ["Percent", "Billions USD", "Index"],
+            "2024": [1.5, 100.0, 100.0],
+            "2025": [2.5, None, 110.0],
+            "sheet_name": ["Countries", "Countries", "Commodity Prices"],
+            "source_id": ["imf_weo"] * 3,
+            "source_variable": ["imf_weo"] * 3,
+        })
+        raw_path = raw_dir / "imf_weo.parquet"
+        raw.to_parquet(raw_path, index=False)
+        raw_checksum = hashlib.sha256(raw_path.read_bytes()).hexdigest()
+
+        paths = run_transform_chain("imf_weo", raw_dir, aligned_dir, db_path)
+
+        mapping = get_mappings("imf_weo")[0]
+        assert mapping.year_col == "year"
+        assert mapping.value_col == "value"
+        assert mapping.country_col == "country_code"
+        assert mapping.unit is None
+        assert len(paths) == 1
+        result = pd.read_parquet(paths[0])
+        observations = result.sort_values(["country_code", "year"])[
+            ["country_code", "year", "value", "unit"]
+        ].to_dict("records")
+        assert observations == [
+            {"country_code": "AND", "year": 2024, "value": 1.5, "unit": "Percent"},
+            {"country_code": "AND", "year": 2025, "value": 2.5, "unit": "Percent"},
+            {"country_code": "G001", "year": 2024, "value": 100.0, "unit": "Index"},
+            {"country_code": "G001", "year": 2025, "value": 110.0, "unit": "Index"},
+            {
+                "country_code": "USA",
+                "year": 2024,
+                "value": 100.0,
+                "unit": "Billions USD",
+            },
+        ]
+        assert set(result["entity"]) == {"imf.weo_raw"}
+        assert hashlib.sha256(raw_path.read_bytes()).hexdigest() == raw_checksum
+        pd.testing.assert_frame_equal(pd.read_parquet(raw_path), raw)
+
     def test_empty_raw_returns_empty(self, temp_pipeline):
         """Empty raw file should return no aligned output."""
         raw_dir, aligned_dir, db_path = temp_pipeline
