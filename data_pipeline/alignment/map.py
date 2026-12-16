@@ -1022,17 +1022,18 @@ ONTOLOGY_MAP: dict[str, list[EntityMapping]] = {
     "usgs_nonrenewable_proxy": [
         EntityMapping(
             entity="resources.nonrenewable_stock",
+            country_col="country_code",
             year_col="year",
             value_col="value",
             unit="resource_units",
             transforms=[
                 TransformSpec("aggregate_world", {
                     "country_col": "country_code",
-                    "world_value": "World",
+                    "world_value": "WLD",
                 }),
             ],
             country_filter="world",
-            world_country_code="World",
+            world_country_code="WLD",
             world_area_name="World",
         ),
     ],
