@@ -1,7 +1,8 @@
 # Plan: external fragility — retry/backoff in the shared cache fetch, secret scrubbing, WEO re-pin runbook
 
-**Status: PLAN ONLY — awaiting approval. Revised after independent plan
-review (2026-12-15). Sequence note: the retry change should land
+**Status: IMPLEMENTED 2026-12-15 on branch `agent/fragility-retry`
+(items 1–4; see Implementation record at end). Revised after independent
+plan review (2026-12-15). Sequence note: the retry change should land
 before USGS phase 2 / Nebel extraction / Berkeley auto-download create
 new fetch consumers, so they inherit it for free.**
 
@@ -145,3 +146,90 @@ New `docs/runbooks/weo-repin.md`:
 - `PipelineConfig.retry_attempts` remains unwired unless a caller
   needs it; helper default (3 total tries) is the operative value —
   revisit if a connector needs a different budget.
+
+## Implementation record (2026-12-15, branch `agent/fragility-retry`)
+
+Implemented items 1–4 on top of base `4a0e8fa`, in four commits
+(`cd90911` cache retry, `70862c0` IMF connect retry, `d53975e`
+scrubbing, `c5d84d3` runbook), plus this record. Not pushed/merged.
+
+**Item 1 — `fetch_with_cache` retry (`data_pipeline/storage/cache.py`).**
+Extended in place with back-compatible kwargs `max_attempts=3`
+(total tries, clamped to ≥1), `base_delay=1.0`, `max_delay=60.0`,
+`sleep=time.sleep`, `rng=None` (→ fresh `random.Random()`). Backoff
+`min(max_delay, base_delay * 2**attempt) * rng.uniform(0.5, 1.5)`;
+delta-seconds `Retry-After` is honoured exactly, capped at 60s,
+with no jitter draw; HTTP-date/unparseable/negative values fall
+back to backoff. Classification: `HTTPError` by
+`getattr(e.response, "status_code", None)` (429/5xx only, so 403
+and other 4xx get exactly 1 call; `response=None` ⇒ non-retryable),
+otherwise `ConnectionError`/`Timeout` only. **Deviation found by
+test:** in the installed `requests`, `ChunkedEncodingError` derives
+from `RequestException`, not `ConnectionError` (plan's parenthesis
+assumed otherwise), so it is listed explicitly as retryable —
+required for the mid-body `response.content` retry (content is
+read inside the loop, hashed from the in-hand bytes, and cache
+files are written only after a fully successful attempt).
+
+**Item 2 — IMF connect-phase retry (`connectors/imf_weo.py`).**
+Bounded loop around only `requests.get(stream=True)` +
+`raise_for_status()` per attempt, reusing the cache module's
+classifier/delay helpers; the failed attempt's response is closed
+(and reset) every time, final failure returns the scrubbed
+`_error_result` with the original HTTP/generic message shapes
+(incl. `HTTP unknown`). Injectable keyword-only
+`max_attempts/base_delay/max_delay/sleep/rng` on `fetch_imf_weo`
+(`sleep=None` resolves to `time.sleep` at call time). Never
+retried: URL/scheme `ValueError` validation (before the loop),
+connect-phase `ValueError` (separate non-retry branch), mid-stream
+failures after a 200, non-PK bodies, parse errors; 403 = single
+attempt. Note the pre-existing offline timeout test now exercises
+the retry path (3 attempts before its error assertions).
+
+**Item 3 — `scrub_secrets` (`storage/cache.py`, one home).**
+Strips `scheme://user:pass@` userinfo (same regex as IMF's old
+local one) and redacts query credentials `api_key` /
+`subscription-key` / `key` → `=REDACTED`, case-insensitive on the
+name (name preserved), value `[^&\s]*`. The delimiter is
+`^`/whitespace/`?`/`&` — slightly broader than the plan's `[?&]`
+so a bare `api_key=…` at text start/after a space is also redacted,
+while lookalikes (`monkey=`, `keyboard=`) are untouched. Applied
+in FRED and EIA error paths (one `scrubbed` value feeds both
+`record_fetch` and the `FetchResult`), IMF `_scrub_userinfo` now
+delegates to it (local `_USERINFO_RE` removed; userinfo behaviour
+unchanged), and IMF `_public_url` also runs `scrub_secrets` over
+the reconstructed URL so a query secret in the configured URL
+cannot leak via `public_url` (normal URLs unaffected).
+**Overlap warning:** `connectors/eia.py` changes were kept
+minimal/localized (one import line, a ruff blank-line fix in the
+import block, and the `except` block) because another branch may
+touch `eia.py` — on conflict, keep that branch's logic and reapply
+the `scrubbed = scrub_secrets(str(e))` substitution there.
+
+**Item 4 — runbook (`docs/runbooks/weo-repin.md`).** Detect (weekly
+`network-tests.yml` tripwire naming `imf_weo`; repo watchers get
+failure mail — the workflow does not gate merges; mid-Apr/Oct
+calendar), find ("WEO Entire Dataset in Excel" on the IMF Data
+portal page; landing-page 403 to plain `requests` marked as
+reported experience, unverified), update (`config.py` default or
+`IMF_WEO_URL` env, preferred on servers; empty/whitespace env
+*disables* by presence-based design — footgun flagged), verify
+(`-m network -k IMFWEO`, confirmed by `--collect-only` to select
+exactly the one live test; its actual assertions transcribed:
+success, `WEO_<Mon><Year>` ≠ `WEO_unknown`, exact sheet set,
+sha256 vs DB record), record (changelog table seeded with the
+pre-existing `WEO_Oct2026` pin).
+
+**Tests.** TDD per item (red first, then green). New:
+`data_pipeline/tests/test_cache.py` (17 retry + 7 scrub tests),
+7 IMF connect-retry tests in `test_remaining_connectors.py`,
+FRED/EIA secret-leak tests in `test_connectors_offline.py`,
+2 IMF scrub tests. Full default suite
+(`PYTHONPATH=$PWD …/python -m pytest`): baseline at base
+**1336 passed, 1 skipped, 20 deselected** → after item 1:
+**1353 passed** → after item 2: **1360 passed** → after item 3:
+**1371 passed** → after item 4 (docs only): **1371 passed,
+1 skipped, 20 deselected** (final). Ruff `E/F/I` clean on all
+touched files. `PipelineConfig.retry_attempts` remains unwired
+(as planned); no callsite changes were needed for existing
+`fetch_with_cache` users.

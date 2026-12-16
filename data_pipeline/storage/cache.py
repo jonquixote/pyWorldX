@@ -3,11 +3,117 @@
 from __future__ import annotations
 
 import hashlib
+import random
+import re
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Optional
 
 import requests  # type: ignore[import-untyped]
+
+_RETRY_AFTER_CAP_SECONDS = 60.0
+
+_USERINFO_RE = re.compile(r"://[^/\s@]+@")
+_QUERY_SECRET_RE = re.compile(
+    r"((?:^|[\s?&])(?:api_key|subscription-key|key)=)[^&\s]*", re.IGNORECASE
+)
+
+
+def scrub_secrets(text: str) -> str:
+    """Strip URL userinfo and query credentials from free text.
+
+    Removes ``scheme://user:pass@`` userinfo and redacts query
+    parameters named ``api_key``, ``subscription-key`` or ``key``
+    (``api_key=REDACTED``). ``requests`` exception messages embed
+    the raw URL, so scrubbing must apply to exception text before
+    it is logged into a ``FetchResult``/``fetch_log``.
+    """
+    scrubbed = _USERINFO_RE.sub("://", text)
+    return _QUERY_SECRET_RE.sub(r"\1REDACTED", scrubbed)
+
+
+
+def _response_status_code(response: object) -> Optional[int]:
+    """Best-effort int status code from a response-like object."""
+    status = getattr(response, "status_code", None)
+    if isinstance(status, bool):
+        return None
+    if isinstance(status, int):
+        return status
+    if isinstance(status, str):
+        try:
+            return int(status.strip())
+        except ValueError:
+            return None
+    return None
+
+
+def _is_retryable_error(exc: BaseException) -> bool:
+    """Retry policy: ConnectionError/Timeout, and HTTP 429/5xx only.
+
+    403 and every other 4xx are deliberately not retried. An
+    ``HTTPError`` without a response status classifies by exception
+    type only, so it is non-retryable here.
+    """
+    if isinstance(exc, requests.HTTPError):
+        status = _response_status_code(getattr(exc, "response", None))
+        return status == 429 or (status is not None and 500 <= status <= 599)
+    # ChunkedEncodingError is listed explicitly: in current ``requests``
+    # it derives from RequestException, not ConnectionError, yet a
+    # mid-body chunk failure is exactly the transient case retrying
+    # ``response.content`` inside the loop exists for.
+    retryable_types = (
+        requests.ConnectionError,
+        requests.Timeout,
+        requests.exceptions.ChunkedEncodingError,
+    )
+    return isinstance(exc, retryable_types)
+
+
+def _retry_after_seconds(response: object) -> Optional[float]:
+    """Delta-seconds ``Retry-After`` capped at 60s; HTTP-date ignored."""
+    headers = getattr(response, "headers", None)
+    if headers is None:
+        return None
+    raw: Any = None
+    try:
+        raw = headers.get("Retry-After")
+    except AttributeError:
+        return None
+    if raw is None:
+        try:
+            items = headers.items()
+        except AttributeError:
+            return None
+        for key, value in items:
+            if isinstance(key, str) and key.lower() == "retry-after":
+                raw = value
+                break
+    if raw is None:
+        return None
+    try:
+        seconds = int(str(raw).strip())
+    except ValueError:
+        return None  # HTTP-date form: ignored, fall back to backoff.
+    if seconds < 0:
+        return None
+    return min(float(seconds), _RETRY_AFTER_CAP_SECONDS)
+
+
+def _retry_delay(
+    exc: BaseException,
+    attempt: int,
+    base_delay: float,
+    max_delay: float,
+    rng: random.Random,
+) -> float:
+    """Delay before the next attempt for a failed attempt (0-based)."""
+    retry_after = _retry_after_seconds(getattr(exc, "response", None))
+    if retry_after is not None:
+        return retry_after
+    capped = min(max_delay, base_delay * (2**attempt))
+    return capped * rng.uniform(0.5, 1.5)
 
 
 
@@ -24,8 +130,22 @@ def fetch_with_cache(
     headers: Optional[dict[str, Any]] = None,
     params: Optional[dict[str, Any]] = None,
     timeout: int = 30,
+    max_attempts: int = 3,
+    base_delay: float = 1.0,
+    max_delay: float = 60.0,
+    sleep: Callable[[float], None] = time.sleep,
+    rng: Optional[random.Random] = None,
 ) -> tuple[bytes, str, bool]:
-    """Fetch a URL with disk-based caching.
+    """Fetch a URL with disk-based caching and bounded retry.
+
+    Retry (``max_attempts`` total tries) applies only to
+    ``ConnectionError``/``Timeout`` and HTTP 429/5xx; 403 and other
+    4xx are not retried. Backoff is exponential with jitter
+    (``min(max_delay, base_delay * 2**attempt) * rng.uniform(0.5, 1.5)``),
+    honouring delta-seconds ``Retry-After`` capped at 60s (HTTP-date
+    falls back to backoff). ``response.content`` is read inside the
+    attempt loop so mid-body failures retry, and cache files are
+    written only after a fully successful attempt.
 
     Args:
         url: URL to fetch.
@@ -35,6 +155,11 @@ def fetch_with_cache(
         headers: Optional HTTP headers.
         params: Optional query parameters.
         timeout: Request timeout in seconds.
+        max_attempts: Total tries (initial + retries); default 3.
+        base_delay: Base backoff delay in seconds.
+        max_delay: Cap on the exponential component of backoff.
+        sleep: Injectable sleep (tests pass a recorder).
+        rng: Injectable jitter source (tests pass a seeded Random).
 
     Returns:
         Tuple of (content, content_hash, cache_hit).
@@ -51,15 +176,31 @@ def fetch_with_cache(
         if age_seconds < ttl_days * 86400:
             return cache_file.read_bytes(), _file_hash(cache_file), True
 
-    # Fetch from network
-    response = requests.get(url, params=params, headers=headers, timeout=timeout)
-    response.raise_for_status()
+    # Fetch from network with bounded retry. Content is materialised
+    # inside the loop so a mid-body ChunkedEncodingError is retried
+    # like any other transient failure (see _is_retryable_error);
+    # cache files are written only after success.
+    attempts = max(1, int(max_attempts))
+    jitter_rng = rng if rng is not None else random.Random()
+    for attempt in range(attempts):
+        try:
+            response = requests.get(
+                url, params=params, headers=headers, timeout=timeout
+            )
+            response.raise_for_status()
+            content = response.content
+        except Exception as exc:
+            if attempt < attempts - 1 and _is_retryable_error(exc):
+                sleep(_retry_delay(exc, attempt, base_delay, max_delay, jitter_rng))
+                continue
+            raise
 
-    # Write to cache
-    cache_file.write_bytes(response.content)
-    meta_file.write_text(f"fetched={time.time()}\nurl={url}\n")
+        # Write to cache only after a fully successful attempt.
+        cache_file.write_bytes(content)
+        meta_file.write_text(f"fetched={time.time()}\nurl={url}\n")
+        return content, hashlib.sha256(content).hexdigest(), False
 
-    return response.content, content_hash(response), False
+    raise AssertionError("unreachable: retry loop always returns or raises")
 
 
 def clear_cache(cache_dir: Path, source_id: Optional[str] = None) -> int:

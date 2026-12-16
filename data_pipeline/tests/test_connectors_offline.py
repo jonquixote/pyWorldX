@@ -231,6 +231,63 @@ class TestFredOffline:
         assert all(r.status == "success" for r in results)
         assert seen_series == list(SERIES.values())  # one call per series
 
+    def test_error_message_scrubs_api_key_from_result_and_log(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        secret = "fred-secret-123"
+
+        def fake_get(url: str, params: dict | None = None, timeout: object = None) -> None:
+            raise requests.ConnectionError(
+                "HTTPSConnectionPool(host='api.stlouisfed.org', port=443): "
+                "Max retries exceeded with url: "
+                "/fred/series/observations?series_id=GDPDEF"
+                f"&api_key={secret}&file_type=json "
+                "(Caused by NewConnectionError)"
+            )
+
+        monkeypatch.setattr("data_pipeline.connectors.fred.requests.get", fake_get)
+        from data_pipeline.connectors.fred import fetch_fred_series
+
+        config = _config(tmp_path, fred_api_key=secret)
+        result = fetch_fred_series(config, series_key="gdp_deflator")
+        assert result.status == "error"
+        assert secret not in (result.error_message or "")
+        assert "api_key=REDACTED" in (result.error_message or "")
+        rows = _fetch_rows(config.metadata_db)
+        assert len(rows) == 1 and rows[0][1] == "error"
+        assert secret not in (rows[0][2] or "")
+        assert "api_key=REDACTED" in (rows[0][2] or "")
+
+
+class TestEiaOffline:
+    def test_error_message_scrubs_api_key_from_result_and_log(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        secret = "eia-secret-456"
+
+        def fake_get(url: str, params: dict | None = None, timeout: object = None) -> None:
+            raise requests.ConnectionError(
+                "HTTPSConnectionPool(host='api.eia.gov', port=443): "
+                "Max retries exceeded with url: "
+                f"https://user:pass@api.eia.gov/v2/total-energy/data"
+                f"?api_key={secret}&frequency=annual "
+                "(Caused by NewConnectionError)"
+            )
+
+        monkeypatch.setattr("data_pipeline.connectors.eia.requests.get", fake_get)
+        from data_pipeline.connectors.eia import fetch_eia
+
+        config = _config(tmp_path, eia_api_key=secret)
+        result = fetch_eia(config, route="total_energy")
+        assert result.status == "error"
+        assert secret not in (result.error_message or "")
+        assert "pass@" not in (result.error_message or "")
+        assert "api_key=REDACTED" in (result.error_message or "")
+        rows = _fetch_rows(config.metadata_db)
+        assert len(rows) == 1 and rows[0][1] == "error"
+        assert secret not in (rows[0][2] or "")
+        assert "api_key=REDACTED" in (rows[0][2] or "")
+
 
 class TestEdgarOffline:
     def _zip_xlsx_real_layout(self) -> bytes:
