@@ -15,7 +15,7 @@ from __future__ import annotations
 import io
 import time
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, cast
 
 import pandas as pd
 import requests  # type: ignore[import-untyped]
@@ -49,7 +49,9 @@ def search_owid(
     r.raise_for_status()
     data = r.json()
     results = data.get("results", [])
-    return results[:limit]
+    # r.json() is Any; cast the JSON list so warn_return_any is satisfied
+    # without masking a shape change with a bare ignore.
+    return cast(list[dict[str, Any]], results[:limit])
 
 
 def _download_owid_parquet(parquet_url: str) -> pd.DataFrame:

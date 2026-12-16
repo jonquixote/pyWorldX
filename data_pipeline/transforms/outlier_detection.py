@@ -6,7 +6,8 @@ time series data using statistical methods.
 
 from __future__ import annotations
 
-from typing import Optional
+from collections.abc import Iterable
+from typing import Any, Optional
 
 import numpy as np
 import pandas as pd
@@ -64,8 +65,10 @@ def detect_outliers_zscore(
         if std > 0:
             z_scores = (values - mean) / std
             df["z_score"] = z_scores
-            outlier_mask = z_scores.abs() > z_threshold
-            df.loc[outlier_mask, "outlier_flag"] = "OUTLIER"
+            # Distinct name from the grouped branch's Index-typed
+            # outlier_mask (assignment incompatibility under pandas-stubs).
+            outlier_mask_series = z_scores.abs() > z_threshold
+            df.loc[outlier_mask_series, "outlier_flag"] = "OUTLIER"
 
     return df
 
@@ -137,8 +140,10 @@ def detect_outliers_iqr(
         df["iqr_lower"] = lower
         df["iqr_upper"] = upper
 
-        outlier_mask: "pd.Series[bool]" = (values < lower) | (values > upper)
-        df.loc[outlier_mask, "outlier_flag_iqr"] = "OUTLIER"
+        # Distinct name from the grouped branch's Index-typed
+        # outlier_mask (assignment incompatibility under pandas-stubs).
+        outlier_mask_series = (values < lower) | (values > upper)
+        df.loc[outlier_mask_series, "outlier_flag_iqr"] = "OUTLIER"
 
     return df
 
@@ -176,11 +181,14 @@ def detect_sudden_changes(
     if group_cols is None:
         group_cols = []
 
+    # Common Iterable type for both branches: the GroupBy type and the
+    # single-group list otherwise collide (no-redef).
+    groups: Iterable[tuple[Any, pd.DataFrame]]
     if group_cols:
         groups = df.sort_values([*group_cols, year_col]).groupby(group_cols)
     else:
         df = df.sort_values(year_col)
-        groups: list[tuple[None, pd.DataFrame]] = [(None, df)]
+        groups = [(None, df)]
 
     for group_key, group_df in groups:
         idx = group_df.index

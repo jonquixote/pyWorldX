@@ -14,6 +14,7 @@ import io
 import time
 import zipfile
 from datetime import datetime, timezone
+from typing import cast
 
 import pandas as pd
 import requests  # type: ignore[import-untyped]
@@ -43,7 +44,8 @@ def _read_edgar_excel(content: bytes) -> pd.DataFrame:
     with pd.ExcelFile(io.BytesIO(content)) as workbook:
         sheets = sorted(
             workbook.sheet_names,
-            key=lambda s: (0 if "totals" in s.lower() else 1, s),
+            # str(): sheet names are str at runtime; stubs widen to int|str.
+            key=lambda s: (0 if "totals" in str(s).lower() else 1, str(s)),
         )
         # Pass 1 requires BOTH marker cells (a lone preamble "Name" cell
         # must not hijack detection); pass 2 falls back to country_code_a3.
@@ -53,7 +55,13 @@ def _read_edgar_excel(content: bytes) -> pd.DataFrame:
                 for idx, row in probe.iterrows():
                     cells = [str(v).strip().lower() for v in row.tolist() if pd.notna(v)]
                     if markers <= set(cells):
-                        return pd.read_excel(workbook, sheet_name=sheet, header=idx)
+                        # idx is the probe's RangeIndex row (int header
+                        # row at runtime); cast only, no runtime change.
+                        return pd.read_excel(
+                            workbook,
+                            sheet_name=str(sheet),
+                            header=cast(int, idx),
+                        )
         raise ValueError(
             f"No EDGAR data sheet/header found in sheets {workbook.sheet_names}"
         )

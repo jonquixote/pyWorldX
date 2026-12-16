@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import time
 from datetime import datetime, timezone
+from typing import Any
 
 import pandas as pd
 import requests  # type: ignore[import-untyped]
@@ -22,7 +23,6 @@ from data_pipeline.config import PipelineConfig
 from data_pipeline.schema import FetchResult
 from data_pipeline.storage.metadata_db import init_db, record_fetch, record_source_version
 from data_pipeline.storage.parquet_store import write_raw
-
 
 # Gapminder data via World Bank (Gapminder compiles World Bank data)
 # Using World Bank API as Gapminder sources
@@ -48,7 +48,8 @@ def fetch_gapminder(
     t0 = time.time()
 
     url = f"{WB_URL}/country/all/indicator/{indicator_code}"
-    params = {
+    # Mixed str/int params rejected by requests' stub as dict[str, object].
+    params: dict[str, Any] = {
         "date": f"{start_year}:{end_year}",
         "format": "json",
         "per_page": 5000,

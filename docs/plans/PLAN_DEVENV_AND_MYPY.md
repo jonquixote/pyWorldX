@@ -1,7 +1,7 @@
 # Plan: local pinned-stack dev environment + mypy for data_pipeline
 
-**Status: PLAN ONLY — awaiting approval. Two independent items; item 1
-needs an owner decision on tooling, item 2 is pure code/config.**
+**Status: IMPLEMENTED 2026-12-15 (branch `agent/mypy-datapipeline`).
+Original plan text follows; implementation record is in the appendix.**
 
 ## Background (verified 2026-12-15)
 
@@ -114,3 +114,87 @@ paths only if they end up inside the repo (prefer outside).
   intermediate narrower override (step 3) and ratchet.
 - `cli.py:620` fix must preserve CLI behaviour for the working
   dispatch paths (existing CLI tests are the guardrail).
+
+## Appendix — implementation record (2026-12-15)
+
+Branch `agent/mypy-datapipeline` (base `origin/main` merge `4a0e8fa`).
+Commits: fixes → pinned-stubs tail → config+CI → docs (this record).
+
+### Measured counts (reproduced exactly)
+
+- Scratch config (py3.11 target, `follow_imports=skip`, local mypy
+  2.4.1): **12 errors / 7 files** — identical to the plan's prior
+  measurement (incl. the 1 test-file error).
+- Strict replica of the project's own flags, tests excluded: **28
+  errors / 13 files** — identical to the reviewer replica
+  (10× cli.py no-untyped-def incl. the real bug, 3× faostat, 3× eia,
+  2× outlier_detection, 2× nrmsd, 1× each deflation/chain/manifest/
+  unido/owid/nasa_giss/gapminder/fred).
+- After fixing those 28, the pinned stack (mypy 1.20.0 +
+  pandas-stubs, Python 3.12) surfaced a further **32 errors / 9 files**
+  invisible locally (`.values` ndarray|ExtensionArray unions,
+  groupby-sum stub types, kwargs-Any propagation, ExcelFile
+  narrowing): outlier_detection, interpolation, gap_detection,
+  nrmsd, chain, imf_weo, edgar, world3_reference, cli. All fixed with
+  typing-only casts/renames.
+
+After: **0 errors** under both local mypy 2.4.1 and pinned 1.20.0 on
+`data_pipeline/` with the project config; `pyworldx/` core mypy
+unchanged-clean under pinned.
+
+### Item 2 outcome — full removal landed (no intermediate override)
+
+- `data_pipeline.*` removed from the `ignore_errors` override in
+  `pyproject.toml`. The tests exclusion now reads
+  `["tests.*", "data_pipeline.tests.*", "run_world3"]` — explicit
+  `data_pipeline.tests.*` is required because `tests.*` does not
+  match that module path (this is what kept the ~478-error test tail
+  out, as planned). The strict tail (28 local / 32 pinned-stub) was
+  under the ~60 threshold, so the intermediate narrower override was
+  not needed.
+- `.github/workflows/ci.yml`: pipeline job gained
+  `poetry run mypy data_pipeline/ --ignore-missing-imports`.
+- Real bug fixed: `cli._fetch_source` `un_population` branch now calls
+  `fetch_un_population(config) -> FetchResult` (was: nonexistent
+  `fetch_all` + `results[0]`). Duplicated dead `gcb`/`ssurgo` branches
+  removed. Offline regression test
+  `TestCollectUnPopulationDispatch` in
+  `data_pipeline/tests/test_cli.py` exercises
+  `collect --source un_population` with the connector monkeypatched
+  at module level (the old code would ImportError there).
+- Discovered while annotating `_fetch_source -> FetchResult`:
+  `connectors/usgs.py:fetch_usgs` was annotated `Any -> Any`; now
+  `PipelineConfig -> FetchResult` via TYPE_CHECKING imports (runtime
+  imports stay lazy, preserving extras-free importability).
+- No blanket `type: ignore` added; casts carry explanatory comments.
+  Ruff E/F/I clean on all touched files (pinned 0.3.7 and local);
+  baseline was 17 pre-existing E/F/I findings on those files, now 0.
+
+### Item 1 outcome — spike SUCCEEDED (option 1)
+
+uv 0.13.16 (astral.sh installer) → Python 3.12.16 → Poetry 2.5.3 in
+`~/.venvs/poetry312`, project venv under
+`~/.venvs/poetry-venvs` (nothing in /tmp or the repo).
+`poetry check --lock`: exit 0 (deprecation warnings only; pyproject
+and lock are in sync). `poetry install --extras pipeline`: 59
+installs from lock. Verification in that env: pinned ruff 0.3.7 clean
+on `data_pipeline/`; pinned mypy 1.20.0 clean (above); pipeline tests
+437 passed / 20 deselected. Full commands and the `.venv`-symlink
+`poetry run` gotcha are recorded in `docs/dev-environment.md`.
+Residual gap: only the 3.12 CI leg reproduced locally (no 3.11).
+
+### Verification
+
+- Local full default suite after each step: 1337 passed, 1 skipped,
+  20 deselected (Python 3.14 venv).
+- Pinned pipeline subset: 437 passed (Python 3.12 venv).
+
+### Overlap note for integration (eia.py)
+
+Another worktree (fragility plan) may also touch `eia.py` error
+logging. This branch's eia.py changes are typing-only and minimal:
+(1) `params: dict[str, Any]` annotation + 2-line comment in
+`fetch_eia`, (2) one blank line removed by ruff I001 import
+formatting. No logic/error-handling changes — expect a trivial or
+no conflict; if both sides touch `fetch_eia`, take the union
+(annotation is orthogonal to logging changes).

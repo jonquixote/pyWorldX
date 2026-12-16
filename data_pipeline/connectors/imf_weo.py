@@ -27,7 +27,7 @@ import uuid
 from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional, cast
 from urllib.parse import unquote, urlparse
 
 import numpy as np
@@ -145,14 +145,20 @@ def _stringify_mixed_columns(df: pd.DataFrame) -> pd.DataFrame:
             lambda v: isinstance(v, (list, dict, set, tuple, np.ndarray))
         ).any()
         if (has_text and has_other) or has_non_scalar:
-            df.isetitem(i, series.map(lambda v: None if _is_null(v) else str(v)))
+            # Cast only: pandas-stubs isetitem rejects Series values,
+            # runtime alignment by index is the intended behaviour.
+            df.isetitem(
+                i, cast(Any, series.map(lambda v: None if _is_null(v) else str(v)))
+            )
     return df
 
 
 def _is_null(value: object) -> bool:
     """Scalar-safe null check (``pd.isna`` returns arrays for list cells)."""
     try:
-        return bool(pd.isna(value))
+        # Cast only: pd.isna stubs reject `object`; array results raise
+        # in bool() below and are caught, preserving scalar-safety.
+        return bool(pd.isna(cast(Any, value)))
     except (TypeError, ValueError):
         return False
 
@@ -391,10 +397,11 @@ def _process_weo_content(
     # Parse Excel — select data sheets by name; never read the cover sheet.
     # Start with a dummy closer so the finally below is branch-free even
     # when ExcelFile construction itself raises.
-    workbook = io.BytesIO()
+    workbook: io.BytesIO | pd.ExcelFile = io.BytesIO()
     try:
         workbook = pd.ExcelFile(io.BytesIO(content))
-        sheet_names = workbook.sheet_names
+        # Cast only: sheet names are str at runtime (stubs widen to int|str).
+        sheet_names = cast(list[str], workbook.sheet_names)
         missing = [s for s in DATA_SHEETS if s not in sheet_names]
         if missing:
             return _error_result(

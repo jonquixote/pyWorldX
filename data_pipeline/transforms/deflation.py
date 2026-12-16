@@ -8,6 +8,7 @@ Runtime dependency: Requires World Bank GDP deflator data in the raw store.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Optional
 
 import pandas as pd
@@ -104,7 +105,7 @@ def deflate_series(
 
 def deflate_world_bank_values(
     df: pd.DataFrame,
-    raw_dir,
+    raw_dir: str | Path,
     value_col: str = "value",
     year_col: str = "year",
     country_col: str = "country_code",
@@ -125,8 +126,6 @@ def deflate_world_bank_values(
     Returns:
         DataFrame with deflated values.
     """
-    from pathlib import Path
-
     deflator_df = read_raw(
         "world_bank_NY.GDP.DEFL.KD.ZG",
         raw_dir=Path(raw_dir),
