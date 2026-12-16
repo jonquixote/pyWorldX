@@ -373,6 +373,7 @@ def fetch_imf_weo(
     # Stream with a size cap: the workbook is ~5 MB; never materialise an
     # unbounded response body from a (mis)configured endpoint. The
     # response is always closed, including on oversize/error returns.
+    assert r is not None  # loop exits only via a successful response
     try:
         chunks: list[bytes] = []
         total = 0

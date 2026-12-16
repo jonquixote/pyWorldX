@@ -90,7 +90,7 @@ The live test asserts all of the following — treat any failure as
 "pin or workbook shape changed", not as a flake to ignore:
 
 - fetch status is `success` and `records_fetched > 0`;
-- `checksum_sha256` is present and 64 hex chars;
+- `checksum_sha256` is present and length 64 (a sha256 hexdigest in practice);
 - `source_version` is derived from the filename vintage
   (`WEO_<Mon><Year>`, e.g. `WEO_Apr2027`) — specifically it starts
   with `WEO_` and is **not** `WEO_unknown`;

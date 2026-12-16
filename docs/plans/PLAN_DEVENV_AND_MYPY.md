@@ -168,7 +168,10 @@ unchanged-clean under pinned.
   imports stay lazy, preserving extras-free importability).
 - No blanket `type: ignore` added; casts carry explanatory comments.
   Ruff E/F/I clean on all touched files (pinned 0.3.7 and local);
-  baseline was 17 pre-existing E/F/I findings on those files, now 0.
+  baseline was 17 pre-existing E/F/I findings on the then-touched
+  files under pinned ruff 0.3.7 (18 on the final 21-file set;
+  43→0 under local ruff 0.17.7) — stage/version-specific count,
+  restated per review.
 
 ### Item 1 outcome — spike SUCCEEDED (option 1)
 

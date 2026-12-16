@@ -730,9 +730,6 @@ def _fetch_source(
     elif source_id == "climate_watch":
         from data_pipeline.connectors.climate_watch import fetch_climate_watch
         return fetch_climate_watch(config)
-    elif source_id == "carbon_atlas":
-        from data_pipeline.connectors.carbon_atlas import fetch_carbon_atlas
-        return fetch_carbon_atlas(config)
     elif source_id == "maddison":
         from data_pipeline.connectors.maddison import fetch_maddison
         return fetch_maddison(config)
@@ -756,18 +753,14 @@ def _fetch_source(
         code = source_id.replace("comtrade_", "") or "ALL"
         from data_pipeline.connectors.un_comtrade import fetch_comtrade
         return fetch_comtrade(config, commodity_code=code)
-    elif source_id in ("unido", "footprint_network", "ihme_gbd", "hmd"):
+    elif source_id in ("unido", "footprint_network"):
         from data_pipeline.connectors import (
             footprint_network,
-            hmd,
-            ihme_gbd,
             unido,
         )
         dispatch = {
             "unido": unido.fetch_unido,
             "footprint_network": footprint_network.fetch_footprint_network,
-            "ihme_gbd": ihme_gbd.fetch_ihme_gbd,
-            "hmd": hmd.fetch_hmd,
         }
         return dispatch[source_id](config)
     else:

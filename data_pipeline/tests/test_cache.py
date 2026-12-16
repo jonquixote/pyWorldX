@@ -27,6 +27,10 @@ class _FakeResponse:
         self._content = content
         self.status_code = status_code
         self.headers = headers or {}
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
 
     @property
     def content(self) -> bytes:
@@ -87,6 +91,46 @@ class TestFetchWithCacheRetry:
         assert calls == 1
         assert sleeps == []
         assert (tmp_path / "cache" / "src1.cache").read_bytes() == b"hello"
+
+    def test_failed_attempt_responses_are_closed(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        made: list[_FakeResponse] = []
+
+        def fake_get(url: str, **kwargs: object) -> _FakeResponse:
+            resp = _http_error(503) if not made else _FakeResponse(b"ok")
+            made.append(resp)
+            return resp
+
+        monkeypatch.setattr("data_pipeline.storage.cache.requests.get", fake_get)
+        sleeps, fake_sleep = _recording_sleep()
+        fetch_with_cache(
+            "https://example.test/x", tmp_path / "cache", "src-close",
+            sleep=fake_sleep, rng=random.Random(0),
+        )
+        assert [r.closed for r in made] == [True, True]
+
+    def test_connection_error_with_403_response_not_retried(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        calls = 0
+
+        def fake_get(url: str, **kwargs: object) -> _FakeResponse:
+            nonlocal calls
+            calls += 1
+            err = requests.ConnectionError("forbidden-ish")
+            err.response = _http_error(403)  # type: ignore[attr-defined]
+            raise err
+
+        monkeypatch.setattr("data_pipeline.storage.cache.requests.get", fake_get)
+        sleeps, fake_sleep = _recording_sleep()
+        with pytest.raises(requests.ConnectionError):
+            fetch_with_cache(
+                "https://example.test/x", tmp_path / "cache", "src-403conn",
+                sleep=fake_sleep, rng=random.Random(0),
+            )
+        assert calls == 1
+        assert sleeps == []
 
     def test_success_after_transient_failures(self, tmp_path: Path, monkeypatch) -> None:
         calls = 0
@@ -408,6 +452,12 @@ class TestScrubSecrets:
         # ``monkey`` merely contains ``key``; it is not the ``key`` param.
         out = scrub_secrets("?monkey=business&keyboard=piano")
         assert out == "?monkey=business&keyboard=piano"
+
+    def test_redacts_fragment_and_semicolon_secrets(self) -> None:
+        out = scrub_secrets("https://h/x#api_key=FRAGSECRET")
+        assert "FRAGSECRET" not in out
+        out2 = scrub_secrets("https://h/x?y=1;api_key=SEMISECRET")
+        assert "SEMISECRET" not in out2
 
     def test_realistic_requests_message_both_vector_kinds(self) -> None:
         text = (

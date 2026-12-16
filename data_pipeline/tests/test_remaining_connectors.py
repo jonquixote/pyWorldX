@@ -1235,8 +1235,12 @@ class TestIMFWEOConnectorUnit:
 
         from data_pipeline.connectors.imf_weo import fetch_imf_weo
 
-        result = fetch_imf_weo(config)
+        sleeps: list[float] = []
+        result = fetch_imf_weo(
+            config, sleep=sleeps.append, rng=random.Random(0)
+        )
         assert result.status == "error"
+        assert len(sleeps) == 2  # 3 attempts: Timeout is retryable
         assert "example.test" in (result.error_message or "")
         assert "timed out" in (result.error_message or "")
         rows = _fetch_log_rows(config.metadata_db)
