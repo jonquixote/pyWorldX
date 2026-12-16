@@ -7,8 +7,9 @@ import pytest
 
 from data_pipeline.transforms.normalize import (
     normalize_fred,
-    normalize_world_bank,
+    normalize_imf_weo,
     normalize_source,
+    normalize_world_bank,
 )
 
 
@@ -116,6 +117,168 @@ class TestNormalizeFred:
         result = normalize_fred(df)
         assert len(result) == 1
         assert result["value"].iloc[0] == pytest.approx(200.0)
+
+
+# ── IMF WEO Normalizer Tests ────────────────────────────────────────
+
+
+def _weo_wide_raw() -> pd.DataFrame:
+    """Two series for two countries, with two annual observations each."""
+    return pd.DataFrame({
+        "DATASET": ["IMF.RES:WEO(9.0.0)"] * 4,
+        "SERIES_CODE": [
+            "AND.NGDP_RPCH.A",
+            "AND.NGDPD.A",
+            "USA.NGDP_RPCH.A",
+            "USA.NGDPD.A",
+        ],
+        "COUNTRY.ID": ["AND", "AND", "USA", "USA"],
+        "COUNTRY": ["Andorra", "Andorra", "United States", "United States"],
+        "INDICATOR": ["Real GDP growth", "GDP", "Real GDP growth", "GDP"],
+        "METHODOLOGY.ID": ["WEO"] * 4,
+        "UNIT": ["Percent", "Billions USD", "Percent", "Billions USD"],
+        "2024": [1.0, 10.0, 3.0, 100.0],
+        "2025": [2.0, 11.0, "4.5", 110.0],
+        "sheet_name": ["Countries"] * 4,
+        "source_id": ["imf_weo-vintage"] * 4,
+        "source_variable": ["imf_weo"] * 4,
+    })
+
+
+class TestNormalizeIMFWEO:
+    def test_melts_wide_series_to_standard_long_rows(self):
+        raw = _weo_wide_raw()
+        original = raw.copy(deep=True)
+
+        result = normalize_imf_weo(raw)
+
+        assert len(result) == 8
+        assert set(result.columns) == {
+            "country_code",
+            "country",
+            "year",
+            "value",
+            "source_variable",
+            "unit",
+            "source_id",
+            "sheet_name",
+        }
+        assert pd.api.types.is_integer_dtype(result["year"])
+        assert pd.api.types.is_numeric_dtype(result["value"])
+        observations = result.sort_values(
+            ["country_code", "source_variable", "year"]
+        ).apply(
+            lambda row: (
+                row["country_code"],
+                row["source_variable"],
+                row["year"],
+                row["value"],
+            ),
+            axis=1,
+        ).tolist()
+        assert observations == [
+            ("AND", "AND.NGDPD.A", 2024, 10.0),
+            ("AND", "AND.NGDPD.A", 2025, 11.0),
+            ("AND", "AND.NGDP_RPCH.A", 2024, 1.0),
+            ("AND", "AND.NGDP_RPCH.A", 2025, 2.0),
+            ("USA", "USA.NGDPD.A", 2024, 100.0),
+            ("USA", "USA.NGDPD.A", 2025, 110.0),
+            ("USA", "USA.NGDP_RPCH.A", 2024, 3.0),
+            ("USA", "USA.NGDP_RPCH.A", 2025, 4.5),
+        ]
+        assert result["unit"].tolist().count("Percent") == 4
+        assert result["unit"].tolist().count("Billions USD") == 4
+        assert set(result["source_id"]) == {"imf_weo-vintage"}
+        assert set(result["sheet_name"]) == {"Countries"}
+        pd.testing.assert_frame_equal(raw, original)
+
+    def test_drops_null_and_non_numeric_cells_and_ignores_mangled_year(self):
+        raw = pd.DataFrame({
+            "SERIES_CODE": ["AND.NGDP_RPCH.A", "USA.NGDP_RPCH.A"],
+            "COUNTRY.ID": ["AND", "USA"],
+            "UNIT": ["Percent", "Percent"],
+            "2024": [1.0, "not available"],
+            "2025": [None, "2.25"],
+            "2025.1": [999.0, 999.0],
+            "INDICATOR.ID": [1, 1],
+        })
+
+        result = normalize_imf_weo(raw)
+
+        assert len(result) == 2
+        assert result[["country_code", "year", "value"]].to_dict("records") == [
+            {"country_code": "AND", "year": 2024, "value": 1.0},
+            {"country_code": "USA", "year": 2025, "value": 2.25},
+        ]
+        assert "2025.1" not in result.columns
+        assert "INDICATOR.ID" not in result.columns
+        assert 999.0 not in result["value"].tolist()
+
+    def test_defaults_missing_source_and_unit(self):
+        raw = pd.DataFrame({
+            "SERIES_CODE": ["G001.NGDP_RPCH.A"],
+            "COUNTRY.ID": ["G001"],
+            "1980": ["7.25"],
+            "sheet_name": ["Country Groups"],
+        })
+
+        result = normalize_imf_weo(raw)
+
+        assert result.to_dict("records") == [{
+            "country_code": "G001",
+            "year": 1980,
+            "value": 7.25,
+            "source_variable": "G001.NGDP_RPCH.A",
+            "unit": "unknown",
+            "source_id": "imf_weo",
+            "sheet_name": "Country Groups",
+        }]
+
+    def test_retains_commodity_prices_with_group_code_and_provenance(self):
+        raw = pd.DataFrame({
+            "SERIES_CODE": ["G001.PALLFNFW.A"],
+            "COUNTRY.ID": ["G001"],
+            "COUNTRY": ["World"],
+            "UNIT": ["Index"],
+            "2025": [100.0],
+            "2026": [110.0],
+            "sheet_name": ["Commodity Prices"],
+        })
+
+        result = normalize_imf_weo(raw)
+
+        assert len(result) == 2
+        assert result["year"].tolist() == [2025, 2026]
+        assert result["value"].tolist() == [100.0, 110.0]
+        assert set(result["country_code"]) == {"G001"}
+        assert set(result["source_variable"]) == {"G001.PALLFNFW.A"}
+        assert set(result["sheet_name"]) == {"Commodity Prices"}
+
+    def test_already_long_input_is_unchanged(self):
+        raw = pd.DataFrame({
+            "country_code": ["AND"],
+            "year": [2025],
+            "value": [2.0],
+            "custom_metadata": ["keep"],
+        })
+
+        result = normalize_imf_weo(raw)
+
+        pd.testing.assert_frame_equal(result, raw)
+        assert result is not raw
+
+    def test_legacy_date_input_keeps_metadata_and_adds_year(self):
+        raw = pd.DataFrame({
+            "Date": ["2020", "2021"],
+            "value": [100.0, 110.0],
+            "custom_metadata": ["keep", "keep"],
+        })
+
+        result = normalize_imf_weo(raw)
+
+        expected = raw.copy()
+        expected["year"] = [2020, 2021]
+        pd.testing.assert_frame_equal(result, expected)
 
 
 # ── Generic Source Tests ───────────────────────────────────────────
