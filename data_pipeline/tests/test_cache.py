@@ -554,6 +554,8 @@ class TestScrubSecrets:
         assert "Subscription-Key: REDACTED" in out or "subscription-key: REDACTED" in out.lower()
         out2 = scrub_secrets("Authorization: Bearer TOK123 rest")
         assert "TOK123" not in out2
+        out3 = scrub_secrets("Authorization: Basic dXNlcjpwYXNz rest")
+        assert "dXNlcjpwYXNz" not in out3
 
     def test_realistic_requests_message_both_vector_kinds(self) -> None:
         text = (

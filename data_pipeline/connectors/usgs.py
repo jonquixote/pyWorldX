@@ -130,10 +130,15 @@ def fetch_usgs(
                 proxy_df["source_variable"] = "nonrenewable_resource_proxy"
                 proxy_df["unit"] = "resource_units"
                 # GCP frames carry both "country" (name) and "country_code"
-                # (ISO). ISO semantics win: drop the name column so exactly
-                # one country_code survives (renaming country would create
+                # (ISO). ISO semantics win: fill null ISO codes from the
+                # name per-row, then drop the name column so exactly one
+                # country_code survives (renaming country would create
                 # duplicate columns and the parquet write would fail).
                 if "country_code" in proxy_df.columns:
+                    if "country" in proxy_df.columns:
+                        proxy_df["country_code"] = proxy_df[
+                            "country_code"
+                        ].astype(object).fillna(proxy_df["country"])
                     proxy_df = proxy_df.drop(columns=["country"], errors="ignore")
                 elif "country" in proxy_df.columns:
                     proxy_df = proxy_df.rename(

@@ -1038,10 +1038,10 @@ ONTOLOGY_MAP: dict[str, list[EntityMapping]] = {
             ],
             country_filter="world",
             world_country_code="WLD",
-            world_area_name="World",
+            world_area_name="WLD",
         ),
     ],
-    
+
     # ── IMF WEO ──────────────────────────────────────────────────
     "imf_weo": [
         EntityMapping(

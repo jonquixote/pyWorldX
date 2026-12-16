@@ -194,6 +194,15 @@ this plan.
 `compute_*`↔`world_production.csv` contract unchanged (no producer
 until Phase 2); repo-wide longest-prefix dispatcher fragility.
 
+**Round-4 corrections:** summed-fallback rows are labeled `WLD`
+(the `world_name` kwarg; verified live GCB has no World row);
+`world_area_name` on this mapping is also `"WLD"` so direct
+`transform_aggregate_world` calls without kwargs agree. Proxy
+failure logging is best-effort (warning, never masks the main
+fetch). Normalizer drops null-`country_code` rows and fills
+partially-null ISO codes from country names; invalid
+`fetched_at` rows drop via coercion.
+
 **Post-implementation review corrections:** real GCB flat file has
 **no World aggregate row** (verified live 2026-12-15 via the GCP
 connector: 23,863 country rows, no World row), so the alignment

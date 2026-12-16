@@ -548,17 +548,32 @@ def normalize_usgs(df: pd.DataFrame) -> pd.DataFrame:
     column in the empty output schema.
     """
     result = df.copy()
-    if "year" not in result.columns and "fetched_at" in result.columns:
-        result["year"] = pd.to_datetime(
+    if result.columns.duplicated().any():
+        dups = sorted(
+            {str(c) for c in result.columns if list(result.columns).count(c) > 1}
+        )
+        raise ValueError(f"normalize_usgs: duplicate column labels: {dups}")
+    if "fetched_at" in result.columns:
+        fetched_year = pd.to_datetime(
             result["fetched_at"], errors="coerce"
         ).dt.year
+        if "year" not in result.columns:
+            result["year"] = fetched_year
+        else:
+            result["year"] = pd.to_numeric(
+                result["year"], errors="coerce"
+            ).fillna(fetched_year)
 
     if "value" not in result.columns:
         return pd.DataFrame(columns=USGS_STANDARD_COLUMNS)
 
     out = pd.DataFrame(index=result.index)
     if "country_code" in result.columns:
-        out["country_code"] = result["country_code"]
+        codes = result["country_code"].astype(object)
+        codes = codes.mask(codes.astype(str).str.strip() == "")
+        if "country" in result.columns:
+            codes = codes.fillna(result["country"])
+        out["country_code"] = codes
     elif "country" in result.columns:
         out["country_code"] = result["country"]
     else:
@@ -573,22 +588,29 @@ def normalize_usgs(df: pd.DataFrame) -> pd.DataFrame:
         )
     out["value"] = pd.to_numeric(result["value"], errors="coerce")
     if "unit" in result.columns:
-        out["unit"] = (
-            result["unit"].astype(object).fillna("resource_units")
+        out["unit"] = result["unit"].astype(object).fillna("resource_units")
+        out["unit"] = out["unit"].where(
+            out["unit"].astype(str).str.strip() != "", "resource_units"
         )
     else:
         out["unit"] = "resource_units"
     if "source_id" in result.columns:
-        out["source_id"] = (
-            result["source_id"].astype(object)
-            .fillna("usgs_nonrenewable_proxy")
+        out["source_id"] = result["source_id"].astype(object).fillna(
+            "usgs_nonrenewable_proxy"
+        )
+        out["source_id"] = out["source_id"].where(
+            out["source_id"].astype(str).str.strip() != "",
+            "usgs_nonrenewable_proxy",
         )
     else:
         out["source_id"] = "usgs_nonrenewable_proxy"
     if "source_variable" in result.columns:
-        out["source_variable"] = (
-            result["source_variable"].astype(object)
-            .fillna("nonrenewable_resource_proxy")
+        out["source_variable"] = result["source_variable"].astype(object).fillna(
+            "nonrenewable_resource_proxy"
+        )
+        out["source_variable"] = out["source_variable"].where(
+            out["source_variable"].astype(str).str.strip() != "",
+            "nonrenewable_resource_proxy",
         )
     else:
         out["source_variable"] = "nonrenewable_resource_proxy"

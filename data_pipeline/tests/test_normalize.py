@@ -677,6 +677,50 @@ class TestNormalizeUSGS:
         result = normalize_source(df, "usgs_nonrenewable_proxy")
         assert result["country_code"].tolist() == ["AND"]
 
+    def test_partial_null_country_code_fills_from_country_name(self):
+        df = pd.DataFrame({
+            "country_code": [None, "AND"],
+            "country": ["United States", "Andorra"],
+            "year": [2020, 2020],
+            "value": [1.0, 2.0],
+        })
+        result = normalize_source(df, "usgs_nonrenewable_proxy")
+        assert result["country_code"].tolist() == ["United States", "AND"]
+
+    def test_empty_string_defaults(self):
+        df = pd.DataFrame({
+            "country_code": ["AND"],
+            "year": [2020],
+            "value": [1.0],
+            "unit": [""],
+            "source_id": [""],
+            "source_variable": [""],
+        })
+        result = normalize_source(df, "usgs_nonrenewable_proxy")
+        assert result["unit"].tolist() == ["resource_units"]
+        assert result["source_id"].tolist() == ["usgs_nonrenewable_proxy"]
+        assert result["source_variable"].tolist() == [
+            "nonrenewable_resource_proxy"
+        ]
+
+    def test_fetched_at_fills_null_year(self):
+        df = pd.DataFrame({
+            "country_code": ["WLD"],
+            "year": [None],
+            "value": [42.0],
+            "fetched_at": ["2020-03-15T00:00:00+00:00"],
+        })
+        result = normalize_source(df, "usgs_nonrenewable_proxy")
+        assert [int(y) for y in result["year"]] == [2020]
+
+    def test_duplicate_column_labels_raise(self):
+        df = pd.DataFrame(
+            [["AND", 2020, 1.0, 2.0]],
+            columns=["country_code", "year", "value", "value"],
+        )
+        with pytest.raises(ValueError, match="duplicate column labels"):
+            normalize_source(df, "usgs_nonrenewable_proxy")
+
     def test_fetched_at_only_metadata_keeps_year_column_in_schema(self):
         """Existing fetched_at-only fixture: empty output still has year."""
         df = pd.DataFrame({
@@ -784,6 +828,51 @@ class TestUSGSProxyConnector:
         assert "proxy parquet disk full" in (proxy_rows[0][2] or "")
 
 
+    def test_proxy_double_failure_logs_warning_and_main_succeeds(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog
+    ):
+        """record_fetch itself failing must not escape fetch_usgs."""
+        import logging
+
+        monkeypatch.setattr(
+            "data_pipeline.storage.cache.fetch_with_cache",
+            _fake_fetch_with_cache,
+        )
+        config = _usgs_config(tmp_path)
+
+        from data_pipeline.connectors.usgs import fetch_usgs
+        from data_pipeline.storage.metadata_db import (
+            record_fetch as real_record_fetch,
+        )
+        from data_pipeline.storage.parquet_store import write_raw
+        from data_pipeline.storage.parquet_store import (
+            write_raw as real_write_raw,
+        )
+
+        def flaky_write_raw(df, source_id, raw_dir):
+            if source_id == "usgs_nonrenewable_proxy":
+                raise OSError("proxy parquet disk full")
+            return real_write_raw(df, source_id, raw_dir)
+
+        def flaky_record_fetch(db_path, source_id, *args, **kwargs):
+            if source_id == "usgs_nonrenewable_proxy":
+                raise RuntimeError("db exploded")
+            return real_record_fetch(db_path, source_id, *args, **kwargs)
+
+        monkeypatch.setattr(
+            "data_pipeline.storage.parquet_store.write_raw", flaky_write_raw
+        )
+        monkeypatch.setattr(
+            "data_pipeline.storage.metadata_db.record_fetch", flaky_record_fetch
+        )
+        write_raw(_gcp_shaped_frame(), "gcp_fossil_co2", config.raw_dir)
+
+        with caplog.at_level(logging.WARNING, logger="data_pipeline.connectors.usgs"):
+            result = fetch_usgs(config)
+        assert result.status == "success"
+        assert "proxy failure logging failed" in caplog.text
+
+
 class TestUSGSChain:
     """Chain-level: proxy produces aligned world rows; metadata -> []."""
 
@@ -849,6 +938,32 @@ class TestUSGSChain:
         aligned = pd.read_parquet(paths[0])
         assert aligned["country_code"].tolist() == ["WLD", "WLD"]
         assert aligned["value"].tolist() == [30.0, 33.0]
+
+    def test_chain_mixed_year_world_row_and_summed_fallback(self, tmp_path: Path):
+        """Years with a WLD row keep it; other years are summed to WLD."""
+        from data_pipeline.storage.parquet_store import write_raw
+        from data_pipeline.transforms.chain import run_transform_chain
+
+        raw_dir = tmp_path / "raw"
+        aligned_dir = tmp_path / "aligned"
+        raw_dir.mkdir()
+        aligned_dir.mkdir()
+        df = pd.DataFrame({
+            "country_code": ["WLD", "USA", "CHN", "USA", "CHN"],
+            "year": [2020, 2020, 2020, 2021, 2021],
+            "value": [100.0, 900.0, 800.0, 11.0, 22.0],
+            "unit": ["resource_units"] * 5,
+            "source_id": ["usgs_nonrenewable_proxy"] * 5,
+            "source_variable": ["nonrenewable_resource_proxy"] * 5,
+        })
+        write_raw(df, "usgs_nonrenewable_proxy", raw_dir)
+        paths = run_transform_chain(
+            "usgs_nonrenewable_proxy", raw_dir, aligned_dir, tmp_path / "metadata.db"
+        )
+        assert len(paths) == 1
+        aligned = pd.read_parquet(paths[0]).sort_values("year")
+        assert aligned["country_code"].tolist() == ["WLD", "WLD"]
+        assert aligned["value"].tolist() == [100.0, 33.0]
 
     def test_chain_metadata_only_returns_empty_without_error(
         self, tmp_path: Path
