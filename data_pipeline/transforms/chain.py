@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, cast
 
 import pandas as pd
 
@@ -90,8 +90,15 @@ def transform_aggregate_world(
     value_col = mapping.value_col or "value"
     
     if mapping.country_filter == "world":
-        world_code = kwargs.get("world_value", mapping.world_country_code)
-        world_name = kwargs.get("world_name", mapping.world_area_name)
+        # kwargs values are Any; pin the contract types at the boundary.
+        world_code = cast(
+            "str | None",
+            kwargs.get("world_value", mapping.world_country_code),
+        )
+        world_name = cast(
+            "str | None",
+            kwargs.get("world_name", mapping.world_area_name),
+        )
         
         if country_col and country_col in df.columns and world_code:
             # Check if world aggregate row exists
@@ -99,9 +106,13 @@ def transform_aggregate_world(
             if world_mask.any():
                 return df[world_mask].copy()
             
-            # No world row — sum all countries by year
+            # No world row — sum all countries by year. Cast only:
+            # pandas-stubs type groupby-sum as Series despite as_index=False.
             if year_col in df.columns and value_col in df.columns:
-                world_total = df.groupby(year_col, as_index=False)[value_col].sum()
+                world_total = cast(
+                    pd.DataFrame,
+                    df.groupby(year_col, as_index=False)[value_col].sum(),
+                )
                 # Add country column
                 world_total[country_col] = world_name
                 # Keep other non-grouped columns from first row
@@ -143,11 +154,13 @@ def transform_filter_rows(
     **kwargs: Any,
 ) -> pd.DataFrame:
     """Filter rows by column value."""
-    column = kwargs.get("column")
+    column = cast("str | None", kwargs.get("column"))
     value = kwargs.get("value")
     
     if column and column in df.columns and value is not None:
-        return df[df[column] == value].copy()
+        # Cast only: value is Any from kwargs, making the mask Any.
+        mask = cast("pd.Series[bool]", df[column] == value)
+        return df[mask].copy()
     
     return df
 
@@ -159,7 +172,7 @@ def transform_imf_weo_parse(
     **kwargs: Any,
 ) -> pd.DataFrame:
     """Parse IMF WEO sheets through the shared wide-to-long normalizer."""
-    return normalize_imf_weo(df)
+    return cast(pd.DataFrame, normalize_imf_weo(df))
 
 
 @register_transform("nebel_2023_parse")
@@ -218,9 +231,13 @@ def transform_derive_per_capita(
     if pop_year_col not in pop_df.columns or pop_value_col not in pop_df.columns:
         return df
 
-    # Aggregate population to world level
+    # Aggregate population to world level (cast only: stubs type
+    # groupby-sum as Series despite as_index=False).
     if "country_code" in pop_df.columns:
-        pop_df = pop_df.groupby(pop_year_col, as_index=False)[pop_value_col].sum()
+        pop_df = cast(
+            pd.DataFrame,
+            pop_df.groupby(pop_year_col, as_index=False)[pop_value_col].sum(),
+        )
         pop_df.rename(columns={pop_value_col: "population"}, inplace=True)
 
     # Ensure both have numeric year columns

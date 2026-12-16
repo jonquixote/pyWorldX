@@ -65,8 +65,10 @@ def detect_outliers_zscore(
         if std > 0:
             z_scores = (values - mean) / std
             df["z_score"] = z_scores
-            outlier_mask = z_scores.abs() > z_threshold
-            df.loc[outlier_mask, "outlier_flag"] = "OUTLIER"
+            # Distinct name from the grouped branch's Index-typed
+            # outlier_mask (assignment incompatibility under pandas-stubs).
+            outlier_mask_series = z_scores.abs() > z_threshold
+            df.loc[outlier_mask_series, "outlier_flag"] = "OUTLIER"
 
     return df
 
@@ -138,11 +140,10 @@ def detect_outliers_iqr(
         df["iqr_lower"] = lower
         df["iqr_upper"] = upper
 
-        # No annotation: the grouped branch above binds outlier_mask to an
-        # Index, this branch to a bool Series — annotating one redefines
-        # the other (no-redef).
-        outlier_mask = (values < lower) | (values > upper)
-        df.loc[outlier_mask, "outlier_flag_iqr"] = "OUTLIER"
+        # Distinct name from the grouped branch's Index-typed
+        # outlier_mask (assignment incompatibility under pandas-stubs).
+        outlier_mask_series = (values < lower) | (values > upper)
+        df.loc[outlier_mask_series, "outlier_flag_iqr"] = "OUTLIER"
 
     return df
 

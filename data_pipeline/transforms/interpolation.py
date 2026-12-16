@@ -7,7 +7,7 @@ linear or spline interpolation.
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Any, Optional, cast
 
 import numpy as np
 import pandas as pd
@@ -91,11 +91,17 @@ def interpolate_annual(
         interp_df = interp_df.reset_index()
         interp_df = interp_df.rename(columns={"index": year_col})
 
-        # Restore group columns if they were dropped
+        # Restore group columns if they were dropped. group_key is a
+        # scalar (single group col) or a tuple of scalars (multi-col);
+        # casts only, no runtime change.
         if group_cols:
             for i, col in enumerate(group_cols):
                 if col not in interp_df.columns:
-                    interp_df[col] = group_key if isinstance(group_key, str) else group_key[i]  # type: ignore[index]
+                    restore_value = (
+                        group_key if isinstance(group_key, str)
+                        else cast(tuple[Any, ...], group_key)[i]
+                    )
+                    interp_df[col] = cast(Any, restore_value)
 
         result_frames.append(interp_df)
 
@@ -144,9 +150,10 @@ def fill_gaps(
         group_df = group_df.sort_values(year_col).copy()
         group_df[year_col] = pd.to_numeric(group_df[year_col], errors="coerce")
 
-        # Find gaps
+        # Find gaps. pandas-stubs type .values as ndarray|ExtensionArray;
+        # np.diff is array-like-safe here (cast only, no runtime change).
         years = group_df[year_col].values
-        diffs = np.diff(years)
+        diffs = np.diff(cast("np.ndarray[Any, Any]", years))
         gap_positions = np.where(diffs > 1)[0]
 
         for gap_idx in gap_positions:

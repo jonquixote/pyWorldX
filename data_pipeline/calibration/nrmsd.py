@@ -9,7 +9,7 @@ in Section 9.1 of the pyWorldX spec:
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional, cast
 
 import numpy as np
 import pandas as pd
@@ -155,8 +155,14 @@ def compare_calibrated_series(
     if len(merged) < 2:
         return {"nrmsd_direct": float("nan"), "nrmsd_change_rate": float("nan")}
     
-    model_vals = merged[f"{value_col}_model"].values
-    ref_vals = merged[f"{value_col}_ref"].values
+    # Cast only: stubs type .values as ndarray|ExtensionArray, while
+    # nrmsd_direct/nrmsd_change_rate accept array-likes via np.asarray.
+    model_vals = cast(
+        "np.ndarray[Any, Any]", merged[f"{value_col}_model"].values
+    )
+    ref_vals = cast(
+        "np.ndarray[Any, Any]", merged[f"{value_col}_ref"].values
+    )
     
     return {
         "nrmsd_direct": nrmsd_direct(model_vals, ref_vals),

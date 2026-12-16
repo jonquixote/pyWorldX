@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional, cast
 
 import numpy as np
 import typer
@@ -419,9 +419,10 @@ def validate() -> None:
             primap_earth = primap
         
         if not gcp_world.empty and not primap_earth.empty and len(gcp_world) >= 3:
-            # Simple correlation using numpy
-            x = gcp_world["co2_mt"].values.astype(float)
-            y = primap_earth.iloc[:, -1].values.astype(float)
+            # Simple correlation using numpy. np.asarray(dtype=float)
+            # pins ndarray (stubs type .values.astype as ndarray|EA).
+            x = np.asarray(gcp_world["co2_mt"].values.astype(float), dtype=float)
+            y = np.asarray(primap_earth.iloc[:, -1].values.astype(float), dtype=float)
             # Trim to common length
             min_len = min(len(x), len(y))
             x, y = x[:min_len], y[:min_len]
@@ -480,8 +481,10 @@ def cross_check() -> None:
             typer.echo(f"  ⚠️ Only {len(merged)} overlapping years")
             continue
 
-        val_a = merged["value_a"].values
-        val_b = merged["value_b"].values
+        # Cast only: stubs type .values as ndarray|ExtensionArray;
+        # nrmsd_direct/corrcoef consume them as numeric arrays.
+        val_a = cast("np.ndarray[Any, Any]", merged["value_a"].values)
+        val_b = cast("np.ndarray[Any, Any]", merged["value_b"].values)
 
         # Compute NRMSD
         nrmsd = nrmsd_direct(val_a, val_b)
@@ -546,7 +549,11 @@ def diff(
     if len(merged[merged['_merge'] == 'both']) >= 2:
         overlap = merged[merged['_merge'] == 'both']
         from data_pipeline.calibration.nrmsd import nrmsd_direct
-        nrmsd = nrmsd_direct(overlap['value_a'].values, overlap['value_b'].values)
+        # Cast only: see val_a/val_b above (.values union under stubs).
+        nrmsd = nrmsd_direct(
+            cast("np.ndarray[Any, Any]", overlap['value_a'].values),
+            cast("np.ndarray[Any, Any]", overlap['value_b'].values),
+        )
         typer.echo(f"  NRMSD: {nrmsd:.4f}")
 
 
