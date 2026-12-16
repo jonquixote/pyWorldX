@@ -10,9 +10,11 @@ from data_pipeline.transforms.chain import (
     TRANSFORM_REGISTRY,
     transform_aggregate_world,
     transform_filter_rows,
+    transform_imf_weo_parse,
     transform_interpolate_annual,
     transform_unit_conversion,
 )
+from data_pipeline.transforms.normalize import normalize_imf_weo
 
 
 @pytest.fixture
@@ -133,6 +135,31 @@ class TestUnitConversion:
         mapping = EntityMapping(entity="test", value_col="value")
         result = transform_unit_conversion(df, mapping, factor=2.0)
         assert len(result) == 1
+
+
+# ── IMF WEO parse tests ────────────────────────────────────────────────
+
+
+class TestIMFWEOParse:
+    def test_uses_the_standard_normalizer(self):
+        raw = pd.DataFrame({
+            "SERIES_CODE": ["AND.NGDP_RPCH.A"],
+            "COUNTRY.ID": ["AND"],
+            "COUNTRY": ["Andorra"],
+            "UNIT": ["Percent"],
+            "2024": [1.5],
+            "2025": ["2.5"],
+            "sheet_name": ["Countries"],
+        })
+        mapping = EntityMapping(entity="imf.weo_raw")
+
+        result = transform_imf_weo_parse(raw, mapping)
+
+        pd.testing.assert_frame_equal(result, normalize_imf_weo(raw))
+        assert result[["year", "value"]].to_dict("records") == [
+            {"year": 2024, "value": 1.5},
+            {"year": 2025, "value": 2.5},
+        ]
 
 
 # ── Registry tests ─────────────────────────────────────────────────────
