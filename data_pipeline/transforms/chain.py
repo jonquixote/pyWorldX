@@ -14,6 +14,7 @@ import pandas as pd
 from data_pipeline.alignment.map import EntityMapping, get_mappings
 from data_pipeline.storage.metadata_db import init_db, record_transform
 from data_pipeline.storage.parquet_store import read_raw, write_aligned
+from data_pipeline.transforms.normalize import normalize_imf_weo
 
 
 # Registry of available transform functions
@@ -153,10 +154,8 @@ def transform_imf_weo_parse(
     mapping: EntityMapping,
     **kwargs: Any,
 ) -> pd.DataFrame:
-    """Parse IMF WEO Excel sheets (placeholder — complex structure)."""
-    # IMF WEO data is in raw Excel format with header rows
-    # For now, return as-is — full parsing needs domain knowledge
-    return df
+    """Parse IMF WEO sheets through the shared wide-to-long normalizer."""
+    return normalize_imf_weo(df)
 
 
 @register_transform("nebel_2023_parse")
