@@ -119,7 +119,7 @@ def _make_weo_xlsx() -> bytes:
     return buf.getvalue()
 
 
-def _sentinel_frame(value: float, year_col: object = "2025") -> pd.DataFrame:
+def _sentinel_frame(value: float | None, year_col: object = "2025") -> pd.DataFrame:
     return pd.DataFrame(
         [["ds", "sc", "cid", value]],
         columns=["DATASET", "SERIES_CODE", "COUNTRY.ID", year_col],

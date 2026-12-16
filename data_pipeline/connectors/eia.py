@@ -21,7 +21,6 @@ from data_pipeline.schema import FetchResult
 from data_pipeline.storage.metadata_db import init_db, record_fetch, record_source_version
 from data_pipeline.storage.parquet_store import write_raw
 
-
 BASE_URL = "https://api.eia.gov/v2"
 
 # Key EIA data routes
@@ -69,7 +68,9 @@ def fetch_eia(
     url = f"{BASE_URL}{route_path}"
     t0 = time.time()
 
-    params = {
+    # Mixed value types (str/int, plus list facet values added below via
+    # setdefault) — annotate so .append/offset arithmetic type-check.
+    params: dict[str, Any] = {
         "api_key": api_key,
         "frequency": "annual",
         "data[]": "value",  # Explicit value column

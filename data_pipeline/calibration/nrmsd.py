@@ -46,7 +46,9 @@ def nrmsd_direct(
         return float("nan")
     
     rmse = np.sqrt(np.mean((model - reference) ** 2))
-    return rmse / abs(mean_ref)
+    # numpy scalars arrive as Any under the stubs; coerce to float for
+    # warn_return_any rather than ignoring the error.
+    return float(rmse / abs(mean_ref))
 
 
 def nrmsd_change_rate(
@@ -71,7 +73,7 @@ def nrmsd_change_rate(
     
     # Annual percent change (matches spec §9.1: 100 * diff / shift(1))
     def pct_change(arr: np.ndarray) -> np.ndarray:
-        return np.diff(arr) / arr[:-1] * 100
+        return np.asarray(np.diff(arr) / arr[:-1] * 100, dtype=float)
     
     model_pct = pct_change(model)
     ref_pct = pct_change(reference)

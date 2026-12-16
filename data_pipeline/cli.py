@@ -9,9 +9,10 @@ import numpy as np
 import typer
 
 from data_pipeline.config import PipelineConfig
+from data_pipeline.schema import FetchResult
 from data_pipeline.storage.cache import clear_cache
 from data_pipeline.storage.metadata_db import init_db, list_all_sources
-from data_pipeline.storage.parquet_store import list_sources, list_entities
+from data_pipeline.storage.parquet_store import list_entities, list_sources
 
 app = typer.Typer(
     name="data_pipeline",
@@ -34,7 +35,7 @@ def collect(
         False, "--force", "-f",
         help="Force re-fetch even if cache is fresh.",
     ),
-):
+) -> None:
     """Fetch data from configured sources."""
     config = PipelineConfig()
     init_db(config.metadata_db)
@@ -88,7 +89,7 @@ def clear(
         None, "--source", "-s",
         help="Clear cache for a specific source (or 'all').",
     ),
-):
+) -> None:
     """Clear cached data."""
     config = PipelineConfig()
     src = None if source == "all" else source
@@ -138,7 +139,7 @@ def run(
         False, "--skip-collect",
         help="Skip collection, only transform/align/export existing raw data.",
     ),
-):
+) -> None:
     """Full pipeline: collect → transform → align → export → report."""
     from datetime import datetime, timezone
 
@@ -245,7 +246,7 @@ def run(
 @app.command()
 def init_conditions(
     year: int = typer.Option(1900, "--year", "-y", help="Target year for initial conditions."),
-):
+) -> None:
     """Extract sector initial conditions from aligned data."""
     config = PipelineConfig()
     init_db(config.metadata_db)
@@ -282,7 +283,7 @@ def nrmsd(
         None, "--reference", "-r",
         help="Directory containing reference CSVs.",
     ),
-):
+) -> None:
     """Compute NRMSD between model output and reference data."""
     config = PipelineConfig()
     init_db(config.metadata_db)
@@ -296,8 +297,9 @@ def nrmsd(
     typer.echo("NRMSD Calibration Report")
     typer.echo("=" * 60)
     
-    from data_pipeline.calibration.nrmsd import compare_calibrated_series
     import glob as glob_module
+
+    from data_pipeline.calibration.nrmsd import compare_calibrated_series
     
     model_files = sorted(glob_module.glob(str(model_dir / "*.csv")))
     ref_files = {
@@ -336,7 +338,7 @@ def nrmsd(
 @app.command()
 def transform(
     source: list[str] = typer.Argument(..., help="Source(s) to transform."),
-):
+) -> None:
     """Run transform chain on specific raw sources."""
     config = PipelineConfig()
     init_db(config.metadata_db)
@@ -443,6 +445,7 @@ def cross_check() -> None:
     typer.echo("=" * 60)
 
     import pandas as pd
+
     from data_pipeline.calibration.nrmsd import nrmsd_direct
 
     def _load_aligned_entity(entity: str, source_id: str) -> pd.DataFrame | None:
@@ -482,7 +485,10 @@ def cross_check() -> None:
 
         # Compute NRMSD
         nrmsd = nrmsd_direct(val_a, val_b)
-        typer.echo(f"  Overlapping years: {len(merged)} ({merged['year'].min()}-{merged['year'].max()})")
+        typer.echo(
+            f"  Overlapping years: {len(merged)} "
+            f"({merged['year'].min()}-{merged['year'].max()})"
+        )
         typer.echo(f"  NRMSD (direct): {nrmsd:.4f}")
 
         # Correlation using numpy
@@ -495,14 +501,18 @@ def cross_check() -> None:
         typer.echo(f"  Mean absolute % difference: {mad_pct:.1f}%")
 
         icon = "✅" if nrmsd < 0.1 else "⚠️" if nrmsd < 0.3 else "❌"
-        typer.echo(f"  Verdict: {icon} {'Good match' if nrmsd < 0.1 else 'Moderate' if nrmsd < 0.3 else 'Poor'} match")
+        verdict = (
+            "Good match" if nrmsd < 0.1
+            else "Moderate" if nrmsd < 0.3 else "Poor"
+        )
+        typer.echo(f"  Verdict: {icon} {verdict} match")
 
 
 @app.command()
 def diff(
     source_a: str = typer.Argument(..., help="First source/entity."),
     source_b: str = typer.Argument(..., help="Second source/entity."),
-):
+) -> None:
     """Compare two aligned datasets."""
     config = PipelineConfig()
     init_db(config.metadata_db)
@@ -581,10 +591,8 @@ def _fetch_source(
     source_id: str,
     config: PipelineConfig,
     force: bool = False,
-):
+) -> FetchResult:
     """Dispatch to the appropriate connector."""
-    from data_pipeline.schema import FetchResult
-
     if source_id == "world_bank":
         from data_pipeline.connectors.world_bank import fetch_all
         results = fetch_all(config)
@@ -610,19 +618,13 @@ def _fetch_source(
     elif source_id == "ssurgo":
         from data_pipeline.connectors.ssurgo import fetch_ssurgo
         return fetch_ssurgo(config)
-    elif source_id == "gcb":
-        from data_pipeline.connectors.gcb import fetch_gcb
-        return fetch_gcb(config)
-    elif source_id == "ssurgo":
-        from data_pipeline.connectors.ssurgo import fetch_ssurgo
-        return fetch_ssurgo(config)
     elif source_id == "un_population":
-        from data_pipeline.connectors.un_population import fetch_all
-        results = fetch_all(config)
-        return results[0] if results else FetchResult(
-            source_id="un_population", status="error",
-            error_message="No indicators fetched",
-        )
+        # un_population has no fetch_all: its API is fetch_un_population(config)
+        # -> FetchResult (single result), unlike world_bank's list-returning
+        # fetch_all. The old branch imported a nonexistent fetch_all (latent
+        # ImportError) and indexed results[0].
+        from data_pipeline.connectors.un_population import fetch_un_population
+        return fetch_un_population(config)
     elif source_id == "primap":
         from data_pipeline.connectors.primap import fetch_primap
         return fetch_primap(config, gas="CO2")
@@ -634,7 +636,10 @@ def _fetch_source(
         return FetchResult(
             source_id="ceds_all", status="success" if success_count > 0 else "error",
             records_fetched=total_records,
-            error_message=f"{success_count}/{len(results)} pollutants fetched" if success_count < len(results) else None,
+            error_message=(
+                f"{success_count}/{len(results)} pollutants fetched"
+                if success_count < len(results) else None
+            ),
         )
     elif source_id.startswith("ceds"):
         pollutant = source_id.replace("ceds_", "").upper() or "SO2"
@@ -746,7 +751,10 @@ def _fetch_source(
         return fetch_comtrade(config, commodity_code=code)
     elif source_id in ("unido", "footprint_network", "ihme_gbd", "hmd"):
         from data_pipeline.connectors import (
-            unido, footprint_network, ihme_gbd, hmd,
+            footprint_network,
+            hmd,
+            ihme_gbd,
+            unido,
         )
         dispatch = {
             "unido": unido.fetch_unido,

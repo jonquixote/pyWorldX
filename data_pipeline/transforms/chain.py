@@ -21,9 +21,13 @@ from data_pipeline.transforms.normalize import normalize_imf_weo
 TRANSFORM_REGISTRY: dict[str, Callable] = {}
 
 
-def register_transform(name: str):
+def register_transform(
+    name: str,
+) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """Decorator to register a transform function."""
-    def decorator(func: Callable) -> Callable:
+    def decorator(
+        func: Callable[..., Any],
+    ) -> Callable[..., Any]:
         TRANSFORM_REGISTRY[name] = func
         return func
     return decorator

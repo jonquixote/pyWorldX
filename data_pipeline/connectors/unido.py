@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import time
 from datetime import datetime, timezone
+from typing import Any
 
 import pandas as pd
 import requests  # type: ignore[import-untyped]
@@ -21,7 +22,6 @@ from data_pipeline.config import PipelineConfig
 from data_pipeline.schema import FetchResult
 from data_pipeline.storage.metadata_db import init_db, record_fetch, record_source_version
 from data_pipeline.storage.parquet_store import write_raw
-
 
 # World Bank API endpoints for UNIDO-industry indicators
 INDICATORS = {
@@ -50,7 +50,8 @@ def fetch_unido(
     url = f"{WB_URL}/country/all/indicator/{indicator_code}"
     t0 = time.time()
 
-    params = {
+    # Mixed str/int params rejected by requests' stub as dict[str, object].
+    params: dict[str, Any] = {
         "date": f"{start_year}:{end_year}",
         "format": "json",
         "per_page": 5000,
@@ -96,7 +97,9 @@ def fetch_unido(
     if "countryiso3code" in df.columns:
         df = df.rename(columns={"countryiso3code": "country_code"})
     if "indicator" in df.columns and "value" in df["indicator"].iloc[0]:
-        df["indicator_name"] = df["indicator"].apply(lambda x: x.get("value", "") if isinstance(x, dict) else "")
+        df["indicator_name"] = df["indicator"].apply(
+            lambda x: x.get("value", "") if isinstance(x, dict) else ""
+        )
 
     df["source_id"] = source_id
     df["source_variable"] = indicator
