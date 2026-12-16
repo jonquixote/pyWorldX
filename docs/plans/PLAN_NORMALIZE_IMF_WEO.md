@@ -1,6 +1,6 @@
 # Plan: real IMF WEO normalization (normalize + parse transform)
 
-**Status: PLAN ONLY — no code changed yet. Awaiting approval.**
+**Status: IMPLEMENTED — see the implementation record below.**
 First-fix pick from `docs/STATUS-2026-12-15.md`: the fetch layer for WEO
 works end-to-end, but everything downstream is pass-through, so WEO raw
 parquet cannot feed alignment/calibration like other sources can.
@@ -118,3 +118,65 @@ and metadata pass-through — those cases must keep passing).
 - USGS/Nebel normalizers (similar pass-through, separate plans).
 - Series→ontology variable mapping and calibration against WEO (phase 2).
 - Any change to the fetch layer (just fixed and reviewed in PR #5/#6).
+
+## Implementation record — 2026-12-15
+
+Implemented on `agent/normalize-imf-weo` using offline fixtures only.
+
+### Raw-shape characterization
+
+`_make_weo_xlsx()` was written to a temporary workbook and passed through
+`fetch_imf_weo(local_file=…)`. The resulting raw parquet has shape `(4, 10)`
+and these columns, in order: `DATASET`, `SERIES_CODE`, `COUNTRY.ID`, `COUNTRY`,
+`2025`, `2026`, `LATEST_ACTUAL_ANNUAL_DATA`, `sheet_name`, `source_id`, and
+`source_variable`. The two year columns are `float64`; all other columns are
+`object`. Year headers remain strings. The Commodity Prices row is retained by
+fetch with `COUNTRY.ID="G001"` and `SERIES_CODE="G001.PALLFNFW.A"`.
+
+### Decisions
+
+- Wide inputs melt only exact `^\d{4}$` headers. Values are numerically coerced,
+  null/non-numeric observations are dropped, years are integers, and WEO
+  metadata columns are excluded from normalized output.
+- `COUNTRY.ID`, `COUNTRY`, `SERIES_CODE`, `UNIT`, `source_id`, and `sheet_name`
+  supply their respective standard fields. Missing units/source IDs default to
+  `unknown`/`imf_weo`; existing source IDs are preserved.
+- Commodity Prices observations remain in normalized output with their `G001`
+  group code and `sheet_name="Commodity Prices"` provenance.
+- Units remain per-row because they vary by series. The aligned mapping uses
+  `unit_col="unit"` and no fixed `unit` override.
+- Already-long input and the legacy `Date`→`year` path are unchanged.
+- `transform_imf_weo_parse` delegates directly to `normalize_imf_weo`, leaving
+  one implementation with registry and chain entry points.
+- `run_transform_chain` normalizes before its mapping gate and consumes the
+  resulting long frame. The `imf_weo` mapping therefore now explicitly uses
+  `country_col="country_code"`, `year_col="year"`, and `value_col="value"`.
+  The chain-level test checks exact aligned observations and verifies the raw
+  parquet checksum and contents are unchanged.
+- Series→pyWorldX ontology mapping remains phase 2 and was not added.
+
+### Commits and verification
+
+- `5b6e0f8` — characterize fetched raw WEO shape.
+- `20cca28` — red-first wide/long normalization specifications (four wide-case
+  tests failed against the old pass-through; both compatibility tests passed).
+- `7e91db7` — implement wide-to-long normalization. Full suite: **1305 passed,
+  1 skipped, 20 deselected**.
+- `afe7a08` — red-first chain delegation test.
+- `2f83c38` — delegate chain parsing to the normalizer. Full suite: **1306
+  passed, 1 skipped, 20 deselected**.
+- `0eab3f0` — red-first aligned chain-output test.
+- `b9e6c01` — update alignment mapping and per-row unit/country handling. Full
+  suite: **1307 passed, 1 skipped, 20 deselected**.
+- `feb9c09` — keep all touched Python modules clean under ruff `E/F/I`.
+
+Final verification after all code changes:
+
+- `.venv/bin/python -m pytest -q`: **1307 passed, 1 skipped, 20 deselected**.
+- `.venv/bin/python -m pytest data_pipeline/tests/test_remaining_connectors.py
+  -k IMFWEO -q`: **57 passed, 16 deselected**.
+- Normalize/chain/chain-integration/ontology targeted run: **47 passed**.
+- Ruff `E/F/I` over every touched Python file: **all checks passed**.
+
+No live-network run was needed. No implementation issues remain open; only the
+explicitly out-of-scope series-to-ontology mapping remains for phase 2.
