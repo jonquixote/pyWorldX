@@ -411,6 +411,50 @@ class TestNormalizeIMFWEO:
         assert set(result["year"]) == {2025}
         assert set(result["value"]) == {2.5, 3.5}  # bool cell dropped
 
+    def test_categorical_series_code_partial_null_fill(self):
+        raw = pd.DataFrame({
+            "SERIES_CODE": pd.Categorical([None, "S2"]),
+            "source_variable": ["V1", "V2"],
+            "COUNTRY.ID": ["AND", "AND"],
+            "2024": [1.0, 2.0],
+        })
+        result = normalize_imf_weo(raw)
+        assert set(result["source_variable"]) == {"V1", "S2"}
+
+    def test_semantic_dup_years_series_only_raises(self):
+        raw = pd.DataFrame({
+            "SERIES_CODE": ["S"],
+            "2025": [1.0],
+            2025.0: [2.0],
+        })
+        with pytest.raises(ValueError, match="duplicate observations"):
+            normalize_imf_weo(raw)
+
+    def test_pure_bool_and_categorical_values(self):
+        raw = pd.DataFrame({
+            "SERIES_CODE": ["A", "B"],
+            "COUNTRY.ID": ["AND", "AND"],
+            "2024": pd.Categorical(["1,234.5", "2.5"]),
+        })
+        result = normalize_imf_weo(raw)
+        assert set(result["value"]) == {1234.5, 2.5}
+        bools = normalize_imf_weo(pd.DataFrame({
+            "SERIES_CODE": ["A"],
+            "COUNTRY.ID": ["AND"],
+            "2024": pd.Series([True], dtype=bool),
+        }))
+        assert len(bools) == 0
+
+    def test_partial_null_country_id_fills_from_country_code(self):
+        raw = pd.DataFrame({
+            "SERIES_CODE": ["S", "S"],
+            "COUNTRY.ID": [None, "AND"],
+            "country_code": ["USA", "AND"],
+            "2024": [1.0, 2.0],
+        })
+        result = normalize_imf_weo(raw)
+        assert set(result["country_code"]) == {"USA", "AND"}
+
     def test_legacy_date_input_keeps_metadata_and_adds_year(self):
         raw = pd.DataFrame({
             "Date": ["2020", "2021"],

@@ -352,6 +352,9 @@ def normalize_imf_weo(df: pd.DataFrame) -> pd.DataFrame:
     # Series discriminator: SERIES_CODE wins; per-row nulls fill from
     # source_variable when both are present. Presence (not non-null)
     # decides, so empty/all-null inputs keep a stable output schema.
+    # astype(object): categorical columns reject new categories on fillna.
+    if "SERIES_CODE" in result.columns:
+        result["SERIES_CODE"] = result["SERIES_CODE"].astype(object)
     if "SERIES_CODE" in result.columns and "source_variable" in result.columns:
         result["SERIES_CODE"] = result["SERIES_CODE"].fillna(result["source_variable"])
     series_col: str | None = None
@@ -361,6 +364,12 @@ def normalize_imf_weo(df: pd.DataFrame) -> pd.DataFrame:
         series_col = "source_variable"
     # Country id: COUNTRY.ID unless entirely null while country_code is
     # usable (all-null COUNTRY.ID + present country_code -> fallback).
+    # Mirror of the series fill: partially-null COUNTRY.ID fills per-row
+    # from country_code (astype(object) first for categorical safety).
+    if "COUNTRY.ID" in result.columns:
+        result["COUNTRY.ID"] = result["COUNTRY.ID"].astype(object)
+        if "country_code" in result.columns:
+            result["COUNTRY.ID"] = result["COUNTRY.ID"].fillna(result["country_code"])
     country_col: str | None = None
     if "COUNTRY.ID" in result.columns and (
         result["COUNTRY.ID"].notna().any() or "country_code" not in result.columns
@@ -394,7 +403,8 @@ def normalize_imf_weo(df: pd.DataFrame) -> pd.DataFrame:
     )
     result["year"] = pd.to_numeric(result["year"], errors="raise").astype("int64")
     raw_values = result[temp_value]
-    if raw_values.dtype == object:
+    if raw_values.dtype == object or str(raw_values.dtype) in ("bool", "category"):
+
         def _clean_value(v: object) -> object:
             if isinstance(v, bool):
                 return None
@@ -410,7 +420,7 @@ def normalize_imf_weo(df: pd.DataFrame) -> pd.DataFrame:
                 )
             return v
 
-        raw_values = raw_values.map(_clean_value)
+        raw_values = raw_values.astype(object).map(_clean_value)
     result["value"] = pd.to_numeric(raw_values, errors="coerce")
     result = result.dropna(subset=["value"])
     result = result[~result["value"].isin([float("inf"), float("-inf")])]
@@ -421,7 +431,7 @@ def normalize_imf_weo(df: pd.DataFrame) -> pd.DataFrame:
         c for c in [country_col, series_col, "year", "sheet_name"]
         if c and c in result.columns
     ]
-    if len(dup_keys) >= 3 and result.duplicated(subset=dup_keys).any():
+    if len(dup_keys) >= 2 and result.duplicated(subset=dup_keys).any():
         dup_rows = result.loc[
             result.duplicated(subset=dup_keys), dup_keys
         ].head(3)

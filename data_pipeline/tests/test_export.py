@@ -284,6 +284,35 @@ class TestParquetStoreEdges:
         )
         assert int(aligned["n"].iloc[0]) == 1
 
+    def test_write_aligned_legacy_schema_rerun_updates_in_place(
+        self, tmp_path: Path
+    ) -> None:
+        # Legacy file from before discriminator columns existed (and with
+        # the old all-NaN entity bug): rerun must update, not duplicate.
+        from data_pipeline.storage.parquet_store import read_aligned, write_aligned
+
+        legacy = pd.DataFrame({
+            "entity": [None, None],
+            "year": [2020, 2021],
+            "value": [1.0, 2.0],
+            "unit": ["unknown", "unknown"],
+            "source_id": ["imf_weo", "imf_weo"],
+            "quality_flag": [None, None],
+        })
+        legacy.to_parquet(tmp_path / "e_test.parquet", index=False)
+        write_aligned(pd.DataFrame({
+            "entity": ["e.test"],
+            "year": [2020],
+            "value": [99.0],
+            "unit": ["Percent"],
+            "source_id": ["imf_weo"],
+            "country_code": ["AND"],
+            "source_variable": ["S1"],
+        }), "e.test", tmp_path)
+        df = read_aligned("e.test", tmp_path)
+        assert df is not None and len(df) == 2
+        assert df.loc[df["year"] == 2020, "value"].iloc[0] == 99.0
+
     def test_query_across_sources_missing_dirs(self, tmp_path: Path) -> None:
         from data_pipeline.storage.parquet_store import query_across_sources
 

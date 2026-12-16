@@ -48,7 +48,9 @@ def write_aligned(
     """Write a DataFrame to the aligned Parquet store.
 
     If the entity file already exists, merges with existing data
-    (deduplicating on source_id + year).
+    (deduplicating on source_id + year plus discriminator columns
+    present in both frames, so multi-series output survives re-runs
+    and legacy-schema files update in place; latest row wins).
 
     Args:
         df: DataFrame with aligned store columns.
@@ -68,16 +70,19 @@ def write_aligned(
         try:
             existing = pd.read_parquet(path)
             combined = pd.concat([existing, df], ignore_index=True)
-            # Deduplicate on source_id + year plus any discriminator
-            # columns present, so multi-series/country aligned output
-            # (e.g. WEO) is not collapsed on re-runs (keep latest).
+            # Deduplicate on source_id + year plus discriminator columns
+            # present in BOTH frames (intersection), so legacy files
+            # lacking the new columns update in place instead of
+            # doubling, and multi-series output (e.g. WEO) is not
+            # collapsed on re-runs (keep latest). `entity` is the file
+            # partition and `unit` an attribute, not identity: excluded.
             if "source_id" in combined.columns and "year" in combined.columns:
                 subset = [
                     c for c in (
-                        "entity", "source_id", "country_code",
-                        "source_variable", "sheet_name", "unit", "year",
+                        "source_id", "country_code",
+                        "source_variable", "sheet_name", "year",
                     )
-                    if c in combined.columns
+                    if c in existing.columns and c in df.columns
                 ]
                 combined = combined.drop_duplicates(subset=subset, keep="last")
             df = combined

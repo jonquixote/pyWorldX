@@ -309,6 +309,15 @@ class TestTransformChainIntegration:
         ]
         assert hashlib.sha256(raw_path.read_bytes()).hexdigest() == raw_checksum
 
+        # Rerun into the same aligned dir: rows must not collapse/duplicate.
+        paths2 = run_transform_chain("imf_weo", raw_dir, aligned_dir, db_path)
+        assert len(paths2) == 1
+        rerun = pd.read_parquet(paths2[0])
+        assert len(rerun) == 4
+        assert set(rerun["source_variable"]) == {
+            "AND.NGDPD.A", "G001.NGDP_RPCH.A", "G001.PALLFNFW.A",
+        }
+
     def test_normalize_failure_in_chain_returns_empty_and_logs(
         self, temp_pipeline, monkeypatch
     ):
@@ -399,6 +408,16 @@ class TestTransformChainIntegration:
         assert calls == ["bad_source", "imf_weo"]
         assert "bad_source" not in results
         assert "imf_weo" in results
+        import sqlite3
+
+        conn = sqlite3.connect(str(db_path))
+        try:
+            rows = conn.execute(
+                "SELECT transform_name, status, input_sources FROM transform_log"
+            ).fetchall()
+        finally:
+            conn.close()
+        assert ("chain:bad_source", "error", "bad_source") in rows
 
     def test_empty_raw_returns_empty(self, temp_pipeline):
         """Empty raw file should return no aligned output."""

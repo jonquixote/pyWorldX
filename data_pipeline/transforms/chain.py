@@ -6,6 +6,7 @@ and writes aligned Parquet to the aligned store.
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -245,11 +246,19 @@ def transform_derive_per_capita(
 # ── Transform Chain Executor ───────────────────────────────────────
 
 def _record_transform_best_effort(db_path: Path, **kwargs: Any) -> None:
-    """Record a transform outcome, never masking the original error."""
+    """Record a transform outcome, never masking the original error.
+
+    Logging failures are swallowed (the caller is already handling a
+    more important failure) but warned, not silent.
+    """
     try:
         record_transform(db_path, **kwargs)
     except Exception:
-        pass
+        logging.getLogger(__name__).warning(
+            "record_transform failed (best-effort logging)",
+            kwargs.get("transform_name"),
+            exc_info=True,
+        )
 
 
 def run_transform_chain(
