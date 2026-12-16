@@ -112,7 +112,10 @@ def fetch_usgs(
         records=records, checksum=sha, cache_hit=cache_hit, duration=duration,
     )
 
-    # Also create a proxy for nonrenewable resources using GCP cumulative CO2
+    # Also create a proxy for nonrenewable resources using GCP cumulative CO2.
+    # The proxy is optional: a failure is logged via record_fetch (whose
+    # ensure-init makes it safe on a fresh DB) but must not fail the
+    # main MCS metadata fetch above.
     try:
         gcp_df = read_raw("gcp_fossil_co2", config.raw_dir)
         if gcp_df is not None and not gcp_df.empty:
@@ -121,15 +124,28 @@ def fetch_usgs(
             proxy_df = gcp_df.copy()
             if "co2_mt" in proxy_df.columns:
                 proxy_df["value"] = proxy_df["co2_mt"] * 1e6  # Convert Mt to tonnes
-                proxy_df["source_id"] = "usgs_mcs"
+                proxy_df["source_id"] = "usgs_nonrenewable_proxy"
                 proxy_df["source_variable"] = "nonrenewable_resource_proxy"
                 proxy_df["unit"] = "resource_units"
-                if "country" in proxy_df.columns:
-                    proxy_df = proxy_df.rename(columns={"country": "country_code"})
-                len(proxy_df)
+                # GCP frames carry both "country" (name) and "country_code"
+                # (ISO). ISO semantics win: drop the name column so exactly
+                # one country_code survives (renaming country would create
+                # duplicate columns and the parquet write would fail).
+                if "country_code" in proxy_df.columns:
+                    proxy_df = proxy_df.drop(columns=["country"], errors="ignore")
+                elif "country" in proxy_df.columns:
+                    proxy_df = proxy_df.rename(
+                        columns={"country": "country_code"}
+                    )
                 write_raw(proxy_df, "usgs_nonrenewable_proxy", config.raw_dir)
-    except Exception:
-        pass  # Proxy is optional
+    except Exception as e:
+        record_fetch(
+            config.metadata_db,
+            "usgs_nonrenewable_proxy",
+            "error",
+            error_message=str(e),
+            duration=time.time() - t0,
+        )
 
     return FetchResult(
         source_id=source_id, status="success",
