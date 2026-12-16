@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
 from pathlib import Path
 
@@ -86,7 +87,11 @@ class TestManualConnectors:
             assert result.status in ("error", "skipped")
     
     def test_un_comtrade_skipped(self):
-        """UN Comtrade should return error/skipped status."""
+        """UN Comtrade should return error/skipped status.
+
+        Skips visibly when no API key is configured (same config/env
+        check the connector itself makes) instead of calling live.
+        """
         with tempfile.TemporaryDirectory() as tmpdir:
             tmpdir = Path(tmpdir)
             config = PipelineConfig(
@@ -95,6 +100,12 @@ class TestManualConnectors:
                 cache_dir=tmpdir / "cache",
                 metadata_db=tmpdir / "metadata.db",
             )
+            if not (
+                config.comtrade_api_key or os.environ.get("COMTRADE_API_KEY")
+            ):
+                pytest.skip(
+                    "COMTRADE_API_KEY not set; skipping live Comtrade test"
+                )
             config.raw_dir.mkdir()
             init_db(config.metadata_db)
             
