@@ -68,15 +68,29 @@ class TestNebel2023Normalizer:
 class TestUSGSNormalizer:
     """Tests for USGS normalization."""
     
-    def test_passes_through_metadata(self):
-        """USGS metadata should pass through unchanged."""
+    def test_metadata_only_returns_empty_with_schema(self):
+        """USGS metadata-only input -> empty frame with standard columns.
+
+        Supersedes the old pass-through expectation (Phase 1 of
+        PLAN_USGS_NORMALIZE.md): a 1-row metadata frame carries no
+        observation, so normalization yields zero rows on the standard
+        schema instead of passing the metadata row through.
+        """
         df = pd.DataFrame({
             "source_id": ["usgs_mcs"],
             "url": ["https://example.com"],
             "fetched_at": ["2026-04-08T00:00:00+00:00"],
         })
         result = normalize_usgs(df)
-        assert len(result) == 1
+        assert len(result) == 0
+        assert list(result.columns) == [
+            "country_code",
+            "year",
+            "value",
+            "unit",
+            "source_id",
+            "source_variable",
+        ]
     
     def test_extracts_year_from_fetched_at(self):
         """Should extract year from fetched_at."""
