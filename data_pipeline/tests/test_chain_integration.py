@@ -180,7 +180,7 @@ class TestTransformChainIntegration:
                 "unit": "Billions USD",
             },
         ]
-        assert set(result["entity"]) == {"imf.weo_raw"}
+        assert paths[0].name == "imf_weo_raw.parquet"
         assert hashlib.sha256(raw_path.read_bytes()).hexdigest() == raw_checksum
         pd.testing.assert_frame_equal(pd.read_parquet(raw_path), raw)
 
