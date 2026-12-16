@@ -346,7 +346,7 @@ class TestNormalizeIMFWEO:
             "2025": [1.0],
             2025.0: [2.0],
         })
-        with pytest.raises(ValueError, match="duplicate observations"):
+        with pytest.raises(ValueError, match="duplicate"):
             normalize_imf_weo(raw)
 
     def test_preexisting_temp_value_column_does_not_collide(self):
@@ -427,7 +427,7 @@ class TestNormalizeIMFWEO:
             "2025": [1.0],
             2025.0: [2.0],
         })
-        with pytest.raises(ValueError, match="duplicate observations"):
+        with pytest.raises(ValueError, match="duplicate"):
             normalize_imf_weo(raw)
 
     def test_pure_bool_and_categorical_values(self):
@@ -454,6 +454,21 @@ class TestNormalizeIMFWEO:
         })
         result = normalize_imf_weo(raw)
         assert set(result["country_code"]) == {"USA", "AND"}
+
+    def test_bare_semantic_duplicate_years_raise(self):
+        raw = pd.DataFrame({"2025": [1.0], 2025.0: [2.0]})
+        with pytest.raises(ValueError, match="duplicate year"):
+            normalize_imf_weo(raw)
+
+    def test_string_dtype_values_are_cleaned(self):
+        raw = pd.DataFrame({
+            "SERIES_CODE": ["A", "B"],
+            "COUNTRY.ID": ["AND", "AND"],
+            "2024": pd.Series(["1,234.5", "2.5"], dtype="string"),
+        })
+        result = normalize_imf_weo(raw)
+        assert set(result["value"]) == {1234.5, 2.5}
+        assert pd.api.types.is_float_dtype(result["value"])
 
     def test_legacy_date_input_keeps_metadata_and_adds_year(self):
         raw = pd.DataFrame({

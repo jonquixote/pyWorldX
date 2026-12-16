@@ -349,6 +349,18 @@ def normalize_imf_weo(df: pd.DataFrame) -> pd.DataFrame:
             result["year"] = pd.to_numeric(result["Date"], errors="coerce")
         return result
 
+    # Semantic duplicate years (e.g. "2025" and 2025.0 headers) would
+    # melt to duplicate observations: reject at the header level,
+    # independent of identifier columns or null patterns.
+    normalized_years = [int(str(c).split(".")[0]) for c in year_cols]
+    if len(set(normalized_years)) != len(normalized_years):
+        dup_years = sorted(
+            {y for y in normalized_years if normalized_years.count(y) > 1}
+        )
+        raise ValueError(
+            f"normalize_imf_weo: duplicate year columns after normalisation: {dup_years}"
+        )
+
     # Series discriminator: SERIES_CODE wins; per-row nulls fill from
     # source_variable when both are present. Presence (not non-null)
     # decides, so empty/all-null inputs keep a stable output schema.
@@ -403,7 +415,12 @@ def normalize_imf_weo(df: pd.DataFrame) -> pd.DataFrame:
     )
     result["year"] = pd.to_numeric(result["year"], errors="raise").astype("int64")
     raw_values = result[temp_value]
-    if raw_values.dtype == object or str(raw_values.dtype) in ("bool", "category"):
+    if (
+        raw_values.dtype == object
+        or str(raw_values.dtype) in ("bool", "category")
+        or pd.api.types.is_string_dtype(raw_values)
+        or pd.api.types.is_extension_array_dtype(raw_values)
+    ):
 
         def _clean_value(v: object) -> object:
             if isinstance(v, bool):
@@ -421,7 +438,7 @@ def normalize_imf_weo(df: pd.DataFrame) -> pd.DataFrame:
             return v
 
         raw_values = raw_values.astype(object).map(_clean_value)
-    result["value"] = pd.to_numeric(raw_values, errors="coerce")
+    result["value"] = pd.to_numeric(raw_values, errors="coerce").astype(float)
     result = result.dropna(subset=["value"])
     result = result[~result["value"].isin([float("inf"), float("-inf")])]
     result = result.drop(columns=[temp_value])

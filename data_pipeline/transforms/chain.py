@@ -255,7 +255,7 @@ def _record_transform_best_effort(db_path: Path, **kwargs: Any) -> None:
         record_transform(db_path, **kwargs)
     except Exception:
         logging.getLogger(__name__).warning(
-            "record_transform failed (best-effort logging)",
+            "record_transform failed (best-effort logging) for %s",
             kwargs.get("transform_name"),
             exc_info=True,
         )
@@ -289,8 +289,19 @@ def run_transform_chain(
     if not mappings:
         return []
     
-    # Read raw data
-    df = read_raw(source_id, raw_dir)
+    # Read raw data (guarded: corrupt parquet must not abort direct callers)
+    try:
+        df = read_raw(source_id, raw_dir)
+    except Exception as e:
+        _record_transform_best_effort(
+            db_path,
+            transform_name=f"read:{source_id}",
+            status="error",
+            input_sources=source_id,
+            output_entities=", ".join(m.entity for m in mappings),
+            error_message=str(e),
+        )
+        return []
     if df is None or df.empty:
         return []
 
@@ -322,7 +333,18 @@ def run_transform_chain(
     if not has_valid_mapping or df.empty:
         return []
 
-    init_db(db_path)
+    try:
+        init_db(db_path)
+    except Exception as e:
+        _record_transform_best_effort(
+            db_path,
+            transform_name=f"init:{source_id}",
+            status="error",
+            input_sources=source_id,
+            output_entities=", ".join(m.entity for m in mappings),
+            error_message=str(e),
+        )
+        return []
     written_paths = []
     
     for mapping in mappings:
@@ -484,7 +506,9 @@ def _standardize_aligned(
 
     # Series discriminator(s) carried through when present: WEO is
     # multi-series per country/year, and aligned rows would otherwise
-    # be indistinguishable. Additive for other sources (constant absent).
+    # be indistinguishable. Opportunistic carry-through for ANY source
+    # whose frame carries these columns (aligned schema is therefore
+    # input-dependent for shared entities; see plan appendix).
     if "source_variable" in df.columns:
         aligned["source_variable"] = df["source_variable"]
     if "sheet_name" in df.columns:

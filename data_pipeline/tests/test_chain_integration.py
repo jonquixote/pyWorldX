@@ -419,6 +419,51 @@ class TestTransformChainIntegration:
             conn.close()
         assert ("chain:bad_source", "error", "bad_source") in rows
 
+    def test_corrupt_raw_and_db_are_contained_for_direct_callers(
+        self, temp_pipeline
+    ):
+        """read_raw/init_db failures return [] for direct callers too."""
+        raw_dir, aligned_dir, db_path = temp_pipeline
+        (raw_dir / "imf_weo.parquet").parent.mkdir(parents=True, exist_ok=True)
+        (raw_dir / "imf_weo.parquet").write_bytes(b"not parquet")
+        assert run_transform_chain("imf_weo", raw_dir, aligned_dir, db_path) == []
+
+        pd.DataFrame({
+            "SERIES_CODE": ["AND.NGDPD.A"],
+            "COUNTRY.ID": ["AND"],
+            "2024": [1.0],
+        }).to_parquet(raw_dir / "imf_weo.parquet", index=False)
+        db_as_dir = aligned_dir / "db-is-a-dir"
+        db_as_dir.mkdir(parents=True, exist_ok=True)
+        assert (
+            run_transform_chain("imf_weo", raw_dir, aligned_dir, db_as_dir) == []
+        )
+
+    def test_best_effort_record_warns_cleanly(self, temp_pipeline, monkeypatch, caplog):
+        """A failing record_transform warns (no logging-formatter error)."""
+        import logging
+
+        import data_pipeline.transforms.chain as chain_module
+
+        _raw_dir, _aligned_dir, db_path = temp_pipeline
+
+        def boom(*args: object, **kwargs: object) -> None:
+            raise RuntimeError("db exploded")
+
+        monkeypatch.setattr(chain_module, "record_transform", boom)
+        with caplog.at_level(logging.WARNING, logger=chain_module.__name__):
+            chain_module._record_transform_best_effort(  # noqa: SLF001 - private helper under test
+                db_path,
+                transform_name="chain:imf_weo",
+                status="error",
+                input_sources="imf_weo",
+                output_entities="imf.weo_raw",
+                error_message="x",
+            )
+        assert "record_transform failed" in caplog.text
+        assert "chain:imf_weo" in caplog.text
+        assert "Logging error" not in caplog.text
+
     def test_empty_raw_returns_empty(self, temp_pipeline):
         """Empty raw file should return no aligned output."""
         raw_dir, aligned_dir, db_path = temp_pipeline

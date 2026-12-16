@@ -69,20 +69,41 @@ def write_aligned(
     if path.exists():
         try:
             existing = pd.read_parquet(path)
+            # Schema transition: incoming discriminator columns absent
+            # in the legacy file carry no series identity there, so
+            # drop legacy rows matching incoming (source_id, year)
+            # keys before merging (incoming replaces them wholesale).
+            incoming_disc = [
+                c for c in ("country_code", "source_variable", "sheet_name")
+                if c in df.columns and c not in existing.columns
+            ]
+            if (
+                incoming_disc
+                and "source_id" in existing.columns and "year" in existing.columns
+                and "source_id" in df.columns and "year" in df.columns
+            ):
+                incoming_keys = set(zip(df["source_id"], df["year"]))
+                existing = existing[
+                    ~pd.Series(
+                        list(zip(existing["source_id"], existing["year"]))
+                    ).isin(incoming_keys).to_numpy()
+                ]
             combined = pd.concat([existing, df], ignore_index=True)
             # Deduplicate on source_id + year plus discriminator columns
-            # present in BOTH frames (intersection), so legacy files
-            # lacking the new columns update in place instead of
-            # doubling, and multi-series output (e.g. WEO) is not
-            # collapsed on re-runs (keep latest). `entity` is the file
-            # partition and `unit` an attribute, not identity: excluded.
+            # present in the INCOMING frame, so multi-series output
+            # (e.g. WEO) is not collapsed on re-runs (keep latest) and
+            # legacy-schema files (which lack the discriminators, hence
+            # NaN there after concat — their matching rows were dropped
+            # by the transition step above) update in place instead of
+            # doubling. `entity` is the file partition and `unit` an
+            # attribute, not identity: both excluded.
             if "source_id" in combined.columns and "year" in combined.columns:
                 subset = [
                     c for c in (
                         "source_id", "country_code",
                         "source_variable", "sheet_name", "year",
                     )
-                    if c in existing.columns and c in df.columns
+                    if c in df.columns
                 ]
                 combined = combined.drop_duplicates(subset=subset, keep="last")
             df = combined
