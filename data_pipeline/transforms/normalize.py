@@ -9,7 +9,8 @@ The normalized data can then be processed by the transform chain.
 
 from __future__ import annotations
 
-from typing import Callable, Any
+import re
+from typing import Any, Callable
 
 import pandas as pd
 
@@ -304,16 +305,77 @@ def normalize_eia(df: pd.DataFrame) -> pd.DataFrame:
 
 @register_normalizer("imf_")
 def normalize_imf_weo(df: pd.DataFrame) -> pd.DataFrame:
-    """Normalize IMF WEO Excel data.
-    
-    WEO data is in complex Excel format with header rows.
-    For now, pass through as metadata.
+    """Normalize wide IMF WEO sheets to standard country/year/value rows.
+
+    Only exact four-digit column headers are annual observations. WEO metadata
+    stays in the raw parquet but is not carried into the normalized output.
+    Already-long and legacy ``Date`` inputs retain their historical behavior.
     """
     result = df.copy()
-    # WEO data is complex Excel — metadata only for now
-    if "year" not in result.columns and "Date" in result.columns:
-        result["year"] = pd.to_numeric(result["Date"], errors="coerce")
-    return result
+    if "year" in result.columns and "value" in result.columns:
+        return result
+
+    year_cols = [c for c in result.columns if re.fullmatch(r"\d{4}", str(c))]
+    if not year_cols:
+        if "year" not in result.columns and "Date" in result.columns:
+            result["year"] = pd.to_numeric(result["Date"], errors="coerce")
+        return result
+
+    source_columns = ["SERIES_CODE"]
+    if "SERIES_CODE" not in result.columns:
+        source_columns.append("source_variable")
+    id_cols = [
+        c
+        for c in [
+            "COUNTRY.ID",
+            "COUNTRY",
+            *source_columns,
+            "UNIT",
+            "source_id",
+            "sheet_name",
+        ]
+        if c in result.columns
+    ]
+    result = result.melt(
+        id_vars=id_cols,
+        value_vars=year_cols,
+        var_name="year",
+        value_name="value",
+    )
+    result["year"] = pd.to_numeric(result["year"], errors="raise").astype("int64")
+    result["value"] = pd.to_numeric(result["value"], errors="coerce")
+    result = result.dropna(subset=["value"])
+
+    result = result.rename(columns={
+        "COUNTRY.ID": "country_code",
+        "COUNTRY": "country",
+        "SERIES_CODE": "source_variable",
+        "UNIT": "unit",
+    })
+    if "unit" not in result.columns:
+        result["unit"] = "unknown"
+    else:
+        result["unit"] = result["unit"].fillna("unknown")
+    if "source_id" not in result.columns:
+        result["source_id"] = "imf_weo"
+    else:
+        result["source_id"] = result["source_id"].fillna("imf_weo")
+
+    output_cols = [
+        c
+        for c in [
+            "country_code",
+            "country",
+            "year",
+            "value",
+            "source_variable",
+            "unit",
+            "source_id",
+            "sheet_name",
+        ]
+        if c in result.columns
+    ]
+    return result.loc[:, output_cols].reset_index(drop=True)
 
 
 # ── Nebel 2023 Normalizer ────────────────────────────────────────
