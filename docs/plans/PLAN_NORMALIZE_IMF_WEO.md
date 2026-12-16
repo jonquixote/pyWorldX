@@ -16,6 +16,15 @@ parquet cannot feed alignment/calibration like other sources can.
   declares `entity="imf.weo_raw"`, `year_col=None`, `value_col=None`,
   `transforms=[imf_weo_parse]` — i.e. the pipeline itself expects the
   parse transform to produce year/value columns and currently can't.
+  > **Errata (review round 3):** this premise was wrong about gate
+  > order — `run_transform_chain` normalizes *before* its mapping gate
+  > (which defaults `None`→`"year"`/`"value"`), so the normalizer melt
+  > alone was sufficient for chain output; the transform delegation
+  > matters for direct callers and idempotency. Implementation
+  > discoveries beyond the original steps (gate order,
+  > `_standardize_aligned`, `write_aligned` dedup, failure
+  > containment, melt-edge policy, legacy transition) are recorded in
+  > the appendices below.
 - Raw shape today (post-PR#5 fetch): concatenation of the three data
   sheets (`Countries`, `Country Groups`, `Commodity Prices`) with
   `sheet_name` column, wide year columns `"1980"`…`"2031"` (string labels
@@ -42,7 +51,10 @@ parquet into the standard long form used by mature normalizers
 | `sheet_name` | preserved (provenance: Countries vs Groups vs Commodity) |
 
 Metadata columns (`DATASET`, `INDICATOR*`, `METHODOLOGY*`, …) are dropped
-from the normalized output (they remain in raw parquet). Mangled duplicate
+from the normalized output (they remain in raw parquet). Identifier
+columns are emitted iff present (or all-null-but-present) in raw; fetch
+guarantees `SERIES_CODE`+`COUNTRY.ID`. Percent-suffixed and
+accounting-parenthesis values coerce to NaN and are dropped. Mangled duplicate
 year headers (e.g. `2025.1`) do not match `^\d{4}$` and are excluded.
 Backward compatibility: input that is already long-form (has `year` +
 `value`) or has a `Date` column keeps today's behaviour (the existing
@@ -266,3 +278,27 @@ No live-network run was needed.
   suite **1331 passed, 1 skipped, 20 deselected**; five-file
   targeted run (normalize/chain/integration/remaining/export)
   **137 passed**; ruff `E/F/I` clean on touched files.
+
+### Fourth review round corrections (supersedes parts of the above)
+
+- **Dedup (supersedes round-3 intersection claim):** keys are built
+  from discriminator columns present in the *incoming* frame, plus a
+  schema-transition step — when incoming carries discriminators the
+  legacy file lacks, legacy rows matching incoming
+  `(source_id, year)` are dropped before merging, so multi-series
+  transitions neither collapse nor double. Legacy multi-series
+  rerun regression-tested.
+- **Containment (supersedes round-3 "completed"):** `read_raw` and
+  `init_db` failures are now also guarded for direct
+  `run_transform_chain` callers (logged, `[]` returned); the
+  best-effort warning format string was malformed (missing `%s`) —
+  fixed and caplog-tested.
+- **Semantic duplicates (supersedes round-3 claim):** rejection is
+  now header-level (normalised year labels), independent of
+  identifier keys and null patterns; the post-melt check remains
+  as backstop.
+- Verified at tip: full default suite **1336 passed, 1 skipped,
+  20 deselected**; five-file targeted run **142 passed**; ruff
+  `E/F/I` clean on touched files. Goal-table caveats added for
+  presence-based identifier schema and percent/parenthesis values
+  (coerce to NaN and drop).
