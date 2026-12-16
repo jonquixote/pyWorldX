@@ -174,6 +174,10 @@ fetch with `COUNTRY.ID="G001"` and `SERIES_CODE="G001.PALLFNFW.A"`.
 - `b9e6c01` — update alignment mapping and per-row unit/country handling. Full
   suite: **1307 passed, 1 skipped, 20 deselected**.
 - `feb9c09` — keep all touched Python modules clean under ruff `E/F/I`.
+- `eb8b54a` — record implementation (docs).
+- `d54e0a7` — review round-1 fixes (entity column, series carry-through, melt hardening, chain guard).
+- `ef8feb7` — review round-1 docs corrections (docs).
+- `054d7d6` — review round-2 fixes (discriminator-aware dedup, completed chain guards, melt edges).
 
 Final verification after all code changes (pre-review snapshot):
 
@@ -241,3 +245,24 @@ No live-network run was needed.
   the docs commits (`d89c51c` STATUS + this plan, `358bdd8` seven
   follow-up plans, `45540ac` plan fixes) under the WEO code commits;
   call this out in the PR description or split before opening.
+
+### Third review round corrections
+
+- `write_aligned` dedup keys are now built from the **intersection**
+  of existing/incoming columns (excluding `entity` — the filename is
+  the partition — and `unit` — an attribute, not identity), so
+  legacy-schema aligned files update in place on rerun instead of
+  doubling; legacy rerun regression-tested.
+- Chain containment completed: standardize/write failures are
+  contained per entity, `run_all_transforms` isolates per-source
+  failures, and error-path `record_transform` calls are best-effort
+  with warnings (never mask the original error).
+- Melt edges round 3: semantic duplicate years raise even without
+  series/sheet keys, duplicate-label check hoisted above all early
+  returns, collision-free temp value name, categorical
+  `SERIES_CODE`/`COUNTRY.ID` fills via `astype(object)`, per-row
+  `COUNTRY.ID` fill from `country_code`, bool/categorical year
+  columns cleaned like object columns. Verified: full default
+  suite **1331 passed, 1 skipped, 20 deselected**; five-file
+  targeted run (normalize/chain/integration/remaining/export)
+  **137 passed**; ruff `E/F/I` clean on touched files.
