@@ -233,3 +233,27 @@ FRED/EIA secret-leak tests in `test_connectors_offline.py`,
 touched files. `PipelineConfig.retry_attempts` remains unwired
 (as planned); no callsite changes were needed for existing
 `fetch_with_cache` users.
+
+### Integration addendum (followups-integration, post-review fixes)
+
+Merged with `agent/mypy-datapipeline` (eia.py union verified:
+typing annotation + scrubbed logging coexist). Review fixes applied
+on integration:
+
+- Classification is now **status-as-veto + type allowlist**: a
+  present status vetoes retry unless 429/5xx, and status alone never
+  grants retry to non-retryable exception types (e.g. `ValueError`
+  carrying a 503 response is not retried, matching IMF's separate
+  ValueError branch). This supersedes the stage description above
+  ("HTTPError by status, otherwise ConnectionError/Timeout only").
+- `scrub_secrets` query regex uses a negative lookbehind
+  (`(?<![A-Za-z0-9_-])`) with value terminators `[^&\s#;]*` and
+  accepts `api[-_]?key`/`subscription[-_]?key` variants; userinfo
+  regex is greedy to the last `@` before the path. Cache-meta URL
+  is scrubbed too. Supersedes the stage delimiter description.
+- `fetch_with_cache` closes abandoned/successful responses
+  (deduped `{response, exc.response}`), matching IMF's per-attempt
+  closes; IMF handlers likewise close a distinct `e.response`.
+- Counts on the integrated branch (follow-up fixes included):
+  `test_cache.py` collects 27 tests at that stage; full default
+  suite re-verified at integration (see integration commit).

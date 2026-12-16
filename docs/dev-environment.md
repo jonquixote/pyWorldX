@@ -71,7 +71,8 @@ PYTHONPATH=$PWD $PY -m pytest data_pipeline/tests/ -q
 - `mypy data_pipeline/` (project config): clean, pinned 1.20.0
   and local 2.4.1. `mypy pyworldx/`: clean under pinned 1.20.0.
 - `ruff check data_pipeline/` (pinned 0.3.7, CI default rules): clean.
-- `pytest data_pipeline/tests/`: **437 passed, 20 deselected** under
+- `pytest data_pipeline/tests/`: **437 passed, 20 deselected** at the
+  mypy-branch stage (integrated counts have since grown) under
   Python 3.12.16 / pinned deps (numpy 1.26.4, pandas 2.3.3).
 
 ## Residual gaps

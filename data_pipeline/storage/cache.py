@@ -14,12 +14,13 @@ import requests  # type: ignore[import-untyped]
 
 _RETRY_AFTER_CAP_SECONDS = 60.0
 
-_USERINFO_RE = re.compile(r"://[^/\s@]+@")
+_USERINFO_RE = re.compile(r"://[^/\s?#]+@")
 # Negative lookbehind (not a delimiter class) so fragments/semicolons
 # are covered too, while names merely containing "key" (monkey=,
-# my_api_key=) are left alone.
+# keyboard=) are left alone. Note: names merely *ending* in a secret
+# name (my_api_key=) are deliberately not matched.
 _QUERY_SECRET_RE = re.compile(
-    r"((?<![A-Za-z0-9_-])(?:api_key|subscription-key|key)=)[^&\s#;]*",
+    r"((?<![A-Za-z0-9_-])(?:api[-_]?key|subscription[-_]?key|key)=)[^&\s#;]*",
     re.IGNORECASE,
 )
 
@@ -57,14 +58,16 @@ def _is_retryable_error(exc: BaseException) -> bool:
     """Retry policy: ConnectionError/Timeout, and HTTP 429/5xx only.
 
     403 and every other 4xx are deliberately not retried. An
-    ``HTTPError`` without a response status classifies by exception
-    type only, so it is non-retryable here.
+    ``HTTPError`` without a response status is non-retryable here.
     """
-    # Status first: a ConnectionError/Timeout carrying a 403 (or other
-    # non-retryable status) response must not be retried either.
+    # Status as veto: a ConnectionError/Timeout carrying a 403 (or
+    # other non-429/5xx status) response must not be retried. Status
+    # alone never grants retry — the exception type must also qualify.
     status = _response_status_code(getattr(exc, "response", None))
-    if status is not None:
-        return status == 429 or 500 <= status <= 599
+    if status is not None and not (status == 429 or 500 <= status <= 599):
+        return False
+    if isinstance(exc, requests.HTTPError):
+        return status is not None and (status == 429 or 500 <= status <= 599)
     # ChunkedEncodingError is listed explicitly: in current ``requests``
     # it derives from RequestException, not ConnectionError, yet a
     # mid-body chunk failure is exactly the transient case retrying

@@ -1247,6 +1247,34 @@ class TestIMFWEOConnectorUnit:
         assert len(rows) == 1 and rows[0][1] == "error"
         assert "timed out" in (rows[0][2] or "")
 
+    def test_distinct_error_response_is_closed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        other = _Fake404Response("https://example.test/other")
+
+        class _MainResp:
+            closed = False
+
+            def raise_for_status(self) -> None:
+                raise requests.HTTPError("404", response=other)
+
+            def close(self) -> None:
+                self.closed = True
+
+        main_resp2 = _MainResp()
+        monkeypatch.setattr(
+            "data_pipeline.connectors.imf_weo.requests.get",
+            lambda url, timeout=None, stream=False: main_resp2,
+        )
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        result = fetch_imf_weo(config, sleep=lambda _: None, rng=random.Random(0))
+        assert result.status == "error"
+        assert main_resp2.closed is True
+        assert other.closed is True
+
     def test_http_error_without_response_reports_unknown_status(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

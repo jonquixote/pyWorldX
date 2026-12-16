@@ -28,9 +28,11 @@ class _FakeResponse:
         self.status_code = status_code
         self.headers = headers or {}
         self.closed = False
+        self.close_count = 0
 
     def close(self) -> None:
         self.closed = True
+        self.close_count += 1
 
     @property
     def content(self) -> bytes:
@@ -131,6 +133,86 @@ class TestFetchWithCacheRetry:
             )
         assert calls == 1
         assert sleeps == []
+
+    def test_value_error_with_503_response_not_retried(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        # A ValueError carrying a 503 response: status must not grant retry.
+        def fake_get_value_error(url: str, **kwargs: object) -> _FakeResponse:
+            err = ValueError("weird")
+            err.response = _http_error(503)  # type: ignore[attr-defined]
+            raise err
+
+        monkeypatch.setattr(
+            "data_pipeline.storage.cache.requests.get", fake_get_value_error
+        )
+        sleeps, fake_sleep = _recording_sleep()
+        with pytest.raises(ValueError):
+            fetch_with_cache(
+                "https://example.test/x", tmp_path / "cache", "src-verr",
+                sleep=fake_sleep, rng=random.Random(0),
+            )
+        assert sleeps == []
+
+    def test_retry_after_then_backoff_rng_sequence(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        # Retry-After path consumes no RNG draw: the following backoff
+        # uses the FIRST draw of Random(0).
+        responses = iter([
+            _http_error(503, headers={"Retry-After": "7"}),
+            _http_error(503),
+            _FakeResponse(b"ok"),
+        ])
+        monkeypatch.setattr(
+            "data_pipeline.storage.cache.requests.get",
+            lambda url, **kwargs: next(responses),
+        )
+        sleeps, fake_sleep = _recording_sleep()
+        fetch_with_cache(
+            "https://example.test/x", tmp_path / "cache", "src-raseq",
+            sleep=fake_sleep, rng=random.Random(0),
+        )
+        expected_second = 2.0 * random.Random(0).uniform(0.5, 1.5)
+        assert sleeps == [7.0, expected_second]
+
+    def test_distinct_error_response_is_closed_once(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        other = _FakeResponse(status_code=404)
+
+        class _Resp(_FakeResponse):
+            def raise_for_status(self) -> None:
+                raise requests.HTTPError("404", response=other)
+
+        main_resp = _Resp(status_code=404)
+        monkeypatch.setattr(
+            "data_pipeline.storage.cache.requests.get",
+            lambda url, **kwargs: main_resp,
+        )
+        sleeps, fake_sleep = _recording_sleep()
+        with pytest.raises(requests.HTTPError):
+            fetch_with_cache(
+                "https://example.test/x", tmp_path / "cache", "src-distinct",
+                sleep=fake_sleep, rng=random.Random(0),
+            )
+        assert main_resp.close_count == 1
+        assert other.close_count == 1
+
+    def test_meta_url_is_scrubbed(self, tmp_path: Path, monkeypatch) -> None:
+        monkeypatch.setattr(
+            "data_pipeline.storage.cache.requests.get",
+            lambda url, **kwargs: _FakeResponse(b"ok"),
+        )
+        sleeps, fake_sleep = _recording_sleep()
+        fetch_with_cache(
+            "https://example.test/x?api_key=METASECRET",
+            tmp_path / "cache", "src-meta",
+            sleep=fake_sleep, rng=random.Random(0),
+        )
+        meta = (tmp_path / "cache" / "src-meta.meta").read_text()
+        assert "METASECRET" not in meta
+        assert "api_key=REDACTED" in meta
 
     def test_success_after_transient_failures(self, tmp_path: Path, monkeypatch) -> None:
         calls = 0
@@ -458,6 +540,13 @@ class TestScrubSecrets:
         assert "FRAGSECRET" not in out
         out2 = scrub_secrets("https://h/x?y=1;api_key=SEMISECRET")
         assert "SEMISECRET" not in out2
+
+    def test_redacts_key_name_variants_and_unencoded_password(self) -> None:
+        assert "S1" not in scrub_secrets("?api-key=S1&x=1")
+        assert "S2" not in scrub_secrets("?apikey=S2&x=1")
+        out = scrub_secrets("https://user:p@ss@host.test/x")
+        assert "p@ss" not in out and "ss@host" not in out
+        assert out == "https://host.test/x"
 
     def test_realistic_requests_message_both_vector_kinds(self) -> None:
         text = (

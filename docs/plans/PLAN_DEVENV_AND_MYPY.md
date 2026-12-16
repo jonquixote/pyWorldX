@@ -182,15 +182,16 @@ uv 0.13.16 (astral.sh installer) → Python 3.12.16 → Poetry 2.5.3 in
 and lock are in sync). `poetry install --extras pipeline`: 59
 installs from lock. Verification in that env: pinned ruff 0.3.7 clean
 on `data_pipeline/`; pinned mypy 1.20.0 clean (above); pipeline tests
-437 passed / 20 deselected. Full commands and the `.venv`-symlink
+437 passed / 20 deselected **at the mypy-branch stage** (integrated
+counts have since grown). Full commands and the `.venv`-symlink
 `poetry run` gotcha are recorded in `docs/dev-environment.md`.
 Residual gap: only the 3.12 CI leg reproduced locally (no 3.11).
 
 ### Verification
 
 - Local full default suite after each step: 1337 passed, 1 skipped,
-  20 deselected (Python 3.14 venv).
-- Pinned pipeline subset: 437 passed (Python 3.12 venv).
+  20 deselected (Python 3.14 venv, mypy-branch stage).
+- Pinned pipeline subset: 437 passed (Python 3.12 venv, same stage).
 
 ### Overlap note for integration (eia.py)
 

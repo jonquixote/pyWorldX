@@ -39,6 +39,7 @@ import requests  # type: ignore[import-untyped]
 from data_pipeline.config import PipelineConfig
 from data_pipeline.schema import FetchResult
 from data_pipeline.storage.cache import (
+    _close_quietly,
     _is_retryable_error,
     _response_status_code,
     _retry_delay,
@@ -327,10 +328,11 @@ def fetch_imf_weo(
             r.raise_for_status()
             break
         except requests.HTTPError as e:
-            if r is not None:
-                with suppress(Exception):
-                    r.close()
-                r = None
+            _close_quietly(r)
+            err_resp = getattr(e, "response", None)
+            if err_resp is not None and err_resp is not r:
+                _close_quietly(err_resp)
+            r = None
             if attempt < attempts - 1 and _is_retryable_error(e):
                 delay = _retry_delay(e, attempt, base_delay, max_delay, jitter_rng)
                 sleep_fn(delay)
@@ -355,10 +357,11 @@ def fetch_imf_weo(
                 t0,
             )
         except requests.RequestException as e:
-            if r is not None:
-                with suppress(Exception):
-                    r.close()
-                r = None
+            _close_quietly(r)
+            err_resp = getattr(e, "response", None)
+            if err_resp is not None and err_resp is not r:
+                _close_quietly(err_resp)
+            r = None
             if attempt < attempts - 1 and _is_retryable_error(e):
                 delay = _retry_delay(e, attempt, base_delay, max_delay, jitter_rng)
                 sleep_fn(delay)
