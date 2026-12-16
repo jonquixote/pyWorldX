@@ -144,7 +144,94 @@ class TestInitConditionsCommand:
         monkeypatch.setenv("DATA_PIPELINE_METADATA_DB", str(temp_pipeline_dir / "metadata.db"))
         
         result = runner.invoke(app, ["init-conditions"])
-        
+
         assert result.exit_code == 0
         assert "Initial Conditions" in result.stdout
         assert "Target Year" in result.stdout
+
+
+class TestCollectUnPopulationDispatch:
+    """Regression test for the un_population dispatch in _fetch_source.
+
+    The branch used to import a nonexistent ``fetch_all`` from
+    ``connectors.un_population`` (latent ImportError, never exercised
+    because existing tests mock connectors directly, not the dispatch).
+    The real API is ``fetch_un_population(config) -> FetchResult``.
+    """
+
+    def test_collect_un_population_dispatches_offline(
+        self, temp_pipeline_dir, monkeypatch
+    ):
+        """collect --source un_population must reach fetch_un_population."""
+        from data_pipeline.schema import FetchResult
+
+        monkeypatch.setenv("DATA_PIPELINE_RAW_DIR", str(temp_pipeline_dir / "raw"))
+        monkeypatch.setenv("DATA_PIPELINE_ALIGNED_DIR", str(temp_pipeline_dir / "aligned"))
+        monkeypatch.setenv("DATA_PIPELINE_CACHE_DIR", str(temp_pipeline_dir / "cache"))
+        monkeypatch.setenv("DATA_PIPELINE_METADATA_DB", str(temp_pipeline_dir / "metadata.db"))
+
+        calls = []
+
+        def fake_fetch_un_population(config):
+            calls.append(config)
+            return FetchResult(
+                source_id="un_population", status="success",
+                records_fetched=3,
+            )
+
+        monkeypatch.setattr(
+            "data_pipeline.connectors.un_population.fetch_un_population",
+            fake_fetch_un_population,
+        )
+
+        result = runner.invoke(app, ["collect", "--source", "un_population"])
+
+        assert result.exit_code == 0, result.stdout
+        assert len(calls) == 1
+        assert "un_population" in result.stdout
+        assert "success" in result.stdout
+        assert "3 records" in result.stdout
+
+
+class TestFetchSourceRetainedRoutes:
+    """Dispatch routes retained after dead-branch removal in _fetch_source."""
+
+    @pytest.mark.parametrize(
+        "source_id,module_path,attr,expected_kwargs",
+        [
+            ("carbon_atlas", "data_pipeline.connectors.carbon_atlas",
+             "fetch_carbon_atlas", {}),
+            ("ihme_gbd", "data_pipeline.connectors.ihme_gbd",
+             "fetch_ihme_gbd", {"indicator": "dalys"}),
+            ("ihme_gbd_child_mortality", "data_pipeline.connectors.ihme_gbd",
+             "fetch_ihme_gbd", {"indicator": "child_mortality"}),
+            ("hmd", "data_pipeline.connectors.hmd",
+             "fetch_hmd", {"indicator": "life_expectancy"}),
+            ("unido", "data_pipeline.connectors.unido", "fetch_unido", {}),
+            ("footprint_network", "data_pipeline.connectors.footprint_network",
+             "fetch_footprint_network", {}),
+        ],
+    )
+    def test_route_dispatches(
+        self, tmp_path, monkeypatch, source_id, module_path, attr, expected_kwargs
+    ):
+        from data_pipeline.cli import _fetch_source
+        from data_pipeline.config import PipelineConfig
+        from data_pipeline.schema import FetchResult
+
+        seen: dict[str, object] = {}
+
+        def fake(config, **kwargs):
+            seen["kwargs"] = kwargs
+            return FetchResult(source_id=source_id, status="skipped")
+
+        monkeypatch.setattr(f"{module_path}.{attr}", fake)
+        config = PipelineConfig(
+            raw_dir=tmp_path / "raw",
+            aligned_dir=tmp_path / "aligned",
+            cache_dir=tmp_path / "cache",
+            metadata_db=tmp_path / "metadata.db",
+        )
+        result = _fetch_source(source_id, config)
+        assert result.source_id == source_id
+        assert seen["kwargs"] == expected_kwargs

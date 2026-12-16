@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import time
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Optional
 
 import pandas as pd
 import requests  # type: ignore[import-untyped]
@@ -30,12 +30,14 @@ from data_pipeline.schema import FetchResult
 from data_pipeline.storage.metadata_db import init_db, record_fetch, record_source_version
 from data_pipeline.storage.parquet_store import write_raw
 
-
 BASE_URL = "https://faostatservices.fao.org/api/v1/en"
 WORLD_AREA = "5000"
 
-# Domain configurations: list of param sets to query
-DOMAIN_QUERIES = {
+# Domain configurations: list of param sets to query.
+# Values are heterogeneous JSON-like structures (domain/name/start_year/
+# end_year/queries) whose inferred element types otherwise collapse to
+# `object`, breaking range()/iteration over queries below.
+DOMAIN_QUERIES: dict[str, Any] = {
     "food_balance": {
         "domain": "FBS",
         "name": "Food Balance Sheets (2010-)",

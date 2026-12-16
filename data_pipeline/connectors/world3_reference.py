@@ -15,12 +15,10 @@ correct W3-03 table values.
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Optional, cast
 
 import numpy as np
 import pandas as pd
-
-
 
 # ── Canonical Standard Run reference data ─────────────────────────────
 #
@@ -144,7 +142,13 @@ class World3ReferenceConnector:
             return None
 
         annual_years = np.arange(start_year, end_year + 1)
-        annual_values = np.interp(annual_years, base.index, base.values)
+        # Cast only: stubs type Series.values as ndarray|ExtensionArray;
+        # reference values are plain float arrays at runtime.
+        annual_values = np.interp(
+            annual_years,
+            base.index,
+            cast("np.ndarray[Any, Any]", base.values),
+        )
         return pd.Series(annual_values, index=annual_years, name=variable_name)
 
     def fetch_all(self) -> dict[str, pd.Series]:

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import time
 from datetime import datetime, timezone
+from typing import Any
 
 import pandas as pd
 import requests  # type: ignore[import-untyped]
@@ -19,7 +20,6 @@ from data_pipeline.schema import FetchResult
 from data_pipeline.storage.cache import fetch_with_cache
 from data_pipeline.storage.metadata_db import init_db, record_fetch, record_source_version
 from data_pipeline.storage.parquet_store import write_raw
-
 
 URL = "https://data.giss.nasa.gov/gistemp/tabledata_v4/GLB.Ts+dSST.txt"
 
@@ -58,11 +58,12 @@ def fetch_nasa_giss(
     records = []
     for line in lines[7:]:
         line = line.strip()
-        if not line or line.startswith("Divide") or line.startswith("Multiply") or line.startswith("Example"):
+        if not line or line.startswith(("Divide", "Multiply", "Example")):
             break
         parts = line.split()
         if len(parts) >= 14 and parts[0].isdigit():
-            row = {"year": int(parts[0])}
+            # Mixed int year / float anomaly values in one row dict.
+            row: dict[str, Any] = {"year": int(parts[0])}
             # Annual anomaly is column 14 (0-indexed: 13)
             if len(parts) > 13:
                 val = parts[13]

@@ -9,7 +9,7 @@ in Section 9.1 of the pyWorldX spec:
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional, cast
 
 import numpy as np
 import pandas as pd
@@ -46,7 +46,9 @@ def nrmsd_direct(
         return float("nan")
     
     rmse = np.sqrt(np.mean((model - reference) ** 2))
-    return rmse / abs(mean_ref)
+    # numpy scalars arrive as Any under the stubs; coerce to float for
+    # warn_return_any rather than ignoring the error.
+    return float(rmse / abs(mean_ref))
 
 
 def nrmsd_change_rate(
@@ -71,7 +73,7 @@ def nrmsd_change_rate(
     
     # Annual percent change (matches spec §9.1: 100 * diff / shift(1))
     def pct_change(arr: np.ndarray) -> np.ndarray:
-        return np.diff(arr) / arr[:-1] * 100
+        return np.asarray(np.diff(arr) / arr[:-1] * 100, dtype=float)
     
     model_pct = pct_change(model)
     ref_pct = pct_change(reference)
@@ -153,8 +155,14 @@ def compare_calibrated_series(
     if len(merged) < 2:
         return {"nrmsd_direct": float("nan"), "nrmsd_change_rate": float("nan")}
     
-    model_vals = merged[f"{value_col}_model"].values
-    ref_vals = merged[f"{value_col}_ref"].values
+    # Cast only: stubs type .values as ndarray|ExtensionArray, while
+    # nrmsd_direct/nrmsd_change_rate accept array-likes via np.asarray.
+    model_vals = cast(
+        "np.ndarray[Any, Any]", merged[f"{value_col}_model"].values
+    )
+    ref_vals = cast(
+        "np.ndarray[Any, Any]", merged[f"{value_col}_ref"].values
+    )
     
     return {
         "nrmsd_direct": nrmsd_direct(model_vals, ref_vals),

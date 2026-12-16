@@ -18,9 +18,15 @@ from __future__ import annotations
 
 import time
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING
 
 import pandas as pd
+
+if TYPE_CHECKING:
+    # Annotation-only imports: runtime stays lazy (see below) so the
+    # compute helpers remain importable without pipeline extras.
+    from data_pipeline.config import PipelineConfig
+    from data_pipeline.schema import FetchResult
 
 # Pipeline deps imported lazily in fetch_usgs() so compute functions
 # remain importable without requests / pipeline extras installed.
@@ -35,9 +41,9 @@ URLS = {
 }
 
 def fetch_usgs(
-    config: Any,
+    config: PipelineConfig,
     year: str = "2026",
-) -> Any:
+) -> FetchResult:
     """Download USGS Mineral Commodity Summaries PDF metadata.
 
     Also produces a proxy for non-renewable resources using cumulative
@@ -48,7 +54,7 @@ def fetch_usgs(
     from data_pipeline.schema import FetchResult
     from data_pipeline.storage.cache import fetch_with_cache
     from data_pipeline.storage.metadata_db import init_db, record_fetch, record_source_version
-    from data_pipeline.storage.parquet_store import write_raw, read_raw
+    from data_pipeline.storage.parquet_store import read_raw, write_raw
 
     url = URLS.get(year)
     if not url:

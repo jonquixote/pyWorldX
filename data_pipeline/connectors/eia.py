@@ -18,9 +18,9 @@ import requests  # type: ignore[import-untyped]
 
 from data_pipeline.config import PipelineConfig
 from data_pipeline.schema import FetchResult
+from data_pipeline.storage.cache import scrub_secrets
 from data_pipeline.storage.metadata_db import init_db, record_fetch, record_source_version
 from data_pipeline.storage.parquet_store import write_raw
-
 
 BASE_URL = "https://api.eia.gov/v2"
 
@@ -69,7 +69,9 @@ def fetch_eia(
     url = f"{BASE_URL}{route_path}"
     t0 = time.time()
 
-    params = {
+    # Mixed value types (str/int, plus list facet values added below via
+    # setdefault) — annotate so .append/offset arithmetic type-check.
+    params: dict[str, Any] = {
         "api_key": api_key,
         "frequency": "annual",
         "data[]": "value",  # Explicit value column
@@ -107,13 +109,14 @@ def fetch_eia(
             
     except requests.RequestException as e:
         duration = time.time() - t0
+        scrubbed = scrub_secrets(str(e))
         record_fetch(
             config.metadata_db, source_id, "error",
-            error_message=str(e), duration=duration,
+            error_message=scrubbed, duration=duration,
         )
         return FetchResult(
             source_id=source_id, status="error",
-            error_message=str(e), cache_hit=False,
+            error_message=scrubbed, cache_hit=False,
         )
 
     if not all_records:

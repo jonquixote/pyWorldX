@@ -6,7 +6,7 @@ data and adds quality flags.
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Any, Optional, cast
 
 import numpy as np
 import pandas as pd
@@ -73,8 +73,9 @@ def detect_gaps(
             result_frames.append(group_df)
             continue
 
-        # Find gaps in year sequence
-        diffs = np.diff(years)
+        # Find gaps in year sequence (cast only: stubs type .values as
+        # ndarray|ExtensionArray, np.diff is array-like-safe here).
+        diffs = np.diff(cast("np.ndarray[Any, Any]", years))
         expected_diff = expected_gap
 
         gap_mask = diffs > expected_diff
@@ -130,7 +131,7 @@ def gap_summary(
         if len(years) < 2:
             continue
 
-        diffs = np.diff(years.values)
+        diffs = np.diff(cast("np.ndarray[Any, Any]", years.values))
         gaps = diffs[diffs > 1]
 
         if isinstance(group_key, str):

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import os
+import random
 import sqlite3
 import tempfile
 from pathlib import Path
@@ -119,7 +120,7 @@ def _make_weo_xlsx() -> bytes:
     return buf.getvalue()
 
 
-def _sentinel_frame(value: float, year_col: object = "2025") -> pd.DataFrame:
+def _sentinel_frame(value: float | None, year_col: object = "2025") -> pd.DataFrame:
     return pd.DataFrame(
         [["ds", "sc", "cid", value]],
         columns=["DATASET", "SERIES_CODE", "COUNTRY.ID", year_col],
@@ -1234,13 +1235,45 @@ class TestIMFWEOConnectorUnit:
 
         from data_pipeline.connectors.imf_weo import fetch_imf_weo
 
-        result = fetch_imf_weo(config)
+        sleeps: list[float] = []
+        result = fetch_imf_weo(
+            config, sleep=sleeps.append, rng=random.Random(0)
+        )
         assert result.status == "error"
+        assert len(sleeps) == 2  # 3 attempts: Timeout is retryable
         assert "example.test" in (result.error_message or "")
         assert "timed out" in (result.error_message or "")
         rows = _fetch_log_rows(config.metadata_db)
         assert len(rows) == 1 and rows[0][1] == "error"
         assert "timed out" in (rows[0][2] or "")
+
+    def test_distinct_error_response_is_closed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        other = _Fake404Response("https://example.test/other")
+
+        class _MainResp:
+            closed = False
+
+            def raise_for_status(self) -> None:
+                raise requests.HTTPError("404", response=other)
+
+            def close(self) -> None:
+                self.closed = True
+
+        main_resp2 = _MainResp()
+        monkeypatch.setattr(
+            "data_pipeline.connectors.imf_weo.requests.get",
+            lambda url, timeout=None, stream=False: main_resp2,
+        )
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        result = fetch_imf_weo(config, sleep=lambda _: None, rng=random.Random(0))
+        assert result.status == "error"
+        assert main_resp2.closed is True
+        assert other.closed is True
 
     def test_http_error_without_response_reports_unknown_status(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1482,6 +1515,298 @@ class TestIMFWEOConnectorUnit:
         info = get_source_info(config.metadata_db, "imf")
         assert info is not None
         assert "vintage could not be derived" in (info["notes"] or "")
+
+    # ── Connect-phase retry (PLAN_EXTERNAL_FRAGILITY item 2) ──────
+
+    def test_connect_403_single_attempt_and_logged(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class _StatusFake:
+            status_code = 403
+
+            def __init__(self) -> None:
+                self.closed = False
+
+            def raise_for_status(self) -> None:
+                raise requests.HTTPError("403 Forbidden", response=self)
+
+            def close(self) -> None:
+                self.closed = True
+
+        fakes: list[_StatusFake] = []
+
+        def fake_get(url: str, timeout: int | None = None, stream: bool = False):
+            fake = _StatusFake()
+            fakes.append(fake)
+            return fake
+
+        monkeypatch.setattr("data_pipeline.connectors.imf_weo.requests.get", fake_get)
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        sleeps: list[float] = []
+        result = fetch_imf_weo(
+            config, sleep=sleeps.append, rng=random.Random(0)
+        )
+        assert result.status == "error"
+        assert "HTTP 403" in (result.error_message or "")
+        assert len(fakes) == 1  # 403 is never retried
+        assert fakes[0].closed is True
+        assert sleeps == []
+        rows = _fetch_log_rows(config.metadata_db)
+        assert len(rows) == 1 and rows[0][1] == "error"
+        assert "HTTP 403" in (rows[0][2] or "")
+
+    def test_connect_5xx_then_success_closes_failed_attempt(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class _UnavailableFake:
+            status_code = 503
+
+            def __init__(self) -> None:
+                self.closed = False
+
+            def raise_for_status(self) -> None:
+                raise requests.HTTPError("503 Unavailable", response=self)
+
+            def close(self) -> None:
+                self.closed = True
+
+        first = _UnavailableFake()
+        calls = {"n": 0}
+
+        def fake_get(url: str, timeout: int | None = None, stream: bool = False):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return first
+            return _FakeResponse(_make_weo_xlsx())
+
+        monkeypatch.setattr("data_pipeline.connectors.imf_weo.requests.get", fake_get)
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        sleeps: list[float] = []
+        result = fetch_imf_weo(
+            config, sleep=sleeps.append, rng=random.Random(0)
+        )
+        assert result.status == "success"
+        assert result.records_fetched == 4
+        assert calls["n"] == 2
+        assert first.closed is True  # closed per failed attempt
+        assert len(sleeps) == 1 and 0.5 <= sleeps[0] <= 1.5
+
+    def test_connect_timeout_then_success(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls = {"n": 0}
+
+        def fake_get(url: str, timeout: int | None = None, stream: bool = False):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise requests.Timeout("timed out")
+            return _FakeResponse(_make_weo_xlsx())
+
+        monkeypatch.setattr("data_pipeline.connectors.imf_weo.requests.get", fake_get)
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        sleeps: list[float] = []
+        result = fetch_imf_weo(
+            config, sleep=sleeps.append, rng=random.Random(0)
+        )
+        assert result.status == "success"
+        assert calls["n"] == 2 and len(sleeps) == 1
+
+    def test_connect_retry_after_honoured(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class _TooManyFake:
+            status_code = 429
+            headers = {"Retry-After": "3"}
+
+            def __init__(self) -> None:
+                self.closed = False
+
+            def raise_for_status(self) -> None:
+                raise requests.HTTPError("429 Too Many", response=self)
+
+            def close(self) -> None:
+                self.closed = True
+
+        first = _TooManyFake()
+        calls = {"n": 0}
+
+        def fake_get(url: str, timeout: int | None = None, stream: bool = False):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return first
+            return _FakeResponse(_make_weo_xlsx())
+
+        monkeypatch.setattr("data_pipeline.connectors.imf_weo.requests.get", fake_get)
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        sleeps: list[float] = []
+        result = fetch_imf_weo(
+            config, sleep=sleeps.append, rng=random.Random(0)
+        )
+        assert result.status == "success"
+        assert calls["n"] == 2
+        assert first.closed is True
+        assert sleeps == [3.0]
+
+    def test_connect_exhaustion_closes_every_attempt(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class _UnavailableFake:
+            status_code = 500
+
+            def __init__(self) -> None:
+                self.closed = False
+
+            def raise_for_status(self) -> None:
+                raise requests.HTTPError("500 Error", response=self)
+
+            def close(self) -> None:
+                self.closed = True
+
+        fakes: list[_UnavailableFake] = []
+
+        def fake_get(url: str, timeout: int | None = None, stream: bool = False):
+            fake = _UnavailableFake()
+            fakes.append(fake)
+            return fake
+
+        monkeypatch.setattr("data_pipeline.connectors.imf_weo.requests.get", fake_get)
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        sleeps: list[float] = []
+        result = fetch_imf_weo(
+            config, sleep=sleeps.append, rng=random.Random(0)
+        )
+        assert result.status == "error"
+        assert "HTTP 500" in (result.error_message or "")
+        assert len(fakes) == 3  # default: 3 total attempts
+        assert all(f.closed for f in fakes)
+        assert len(sleeps) == 2
+
+    def test_midstream_failure_after_200_not_retried(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class _MidStreamFail:
+            closed = False
+
+            def raise_for_status(self) -> None:
+                pass
+
+            def iter_content(self, chunk_size: int = 8192):
+                yield b"PK\x03\x04partial"
+                raise requests.ConnectionError("dropped mid-stream")
+
+            def close(self) -> None:
+                self.closed = True
+
+        fake = _MidStreamFail()
+        calls = {"n": 0}
+
+        def fake_get(url: str, timeout: int | None = None, stream: bool = False):
+            calls["n"] += 1
+            return fake
+
+        monkeypatch.setattr("data_pipeline.connectors.imf_weo.requests.get", fake_get)
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        sleeps: list[float] = []
+        result = fetch_imf_weo(
+            config, sleep=sleeps.append, rng=random.Random(0)
+        )
+        assert result.status == "error"
+        assert calls["n"] == 1  # content already consumed: no retry
+        assert sleeps == []
+        assert fake.closed is True
+
+    def test_connect_value_error_not_retried(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class _BadStatus:
+            def __init__(self) -> None:
+                self.closed = False
+
+            def raise_for_status(self) -> None:
+                raise ValueError("bad status line")
+
+            def close(self) -> None:
+                self.closed = True
+
+        fakes: list[_BadStatus] = []
+
+        def fake_get(url: str, timeout: int | None = None, stream: bool = False):
+            fake = _BadStatus()
+            fakes.append(fake)
+            return fake
+
+        monkeypatch.setattr("data_pipeline.connectors.imf_weo.requests.get", fake_get)
+        config = _imf_config(tmp_path)
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        sleeps: list[float] = []
+        result = fetch_imf_weo(
+            config, sleep=sleeps.append, rng=random.Random(0)
+        )
+        assert result.status == "error"
+        assert "bad status line" in (result.error_message or "")
+        assert len(fakes) == 1
+        assert fakes[0].closed is True
+        assert sleeps == []
+
+    def test_scrub_userinfo_delegates_to_scrub_secrets(self) -> None:
+        from data_pipeline.connectors.imf_weo import _scrub_userinfo
+
+        out = _scrub_userinfo(
+            "https://user:pass@h.test/x?api_key=QUERYSECRET&subscription-key=SUBS"
+            "&key=KEYSECRET&format=json"
+        )
+        assert "pass" not in out
+        assert "QUERYSECRET" not in out
+        assert "SUBS" not in out.replace("subscription-key", "")
+        assert "KEYSECRET" not in out
+        assert out == (
+            "https://h.test/x?api_key=REDACTED"
+            "&subscription-key=REDACTED&key=REDACTED&format=json"
+        )
+
+    def test_query_and_userinfo_secrets_not_logged_on_http_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            "data_pipeline.connectors.imf_weo.requests.get",
+            lambda url, timeout=None, stream=True: _Fake404Response(url),
+        )
+        config = _imf_config(
+            tmp_path,
+            url="https://user:userinfo-secret@example.test/WEOOct2026all.xlsx"
+            "?api_key=querysecret999",
+        )
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        result = fetch_imf_weo(config)
+        assert result.status == "error"
+        assert "userinfo-secret" not in (result.error_message or "")
+        assert "querysecret999" not in (result.error_message or "")
+        assert "example.test" in (result.error_message or "")
+        rows = _fetch_log_rows(config.metadata_db)
+        assert rows and "userinfo-secret" not in (rows[0][2] or "")
+        assert rows and "querysecret999" not in (rows[0][2] or "")
 
 
 @pytest.mark.network

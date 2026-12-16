@@ -11,16 +11,16 @@ from __future__ import annotations
 import os
 import time
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Optional
 
 import pandas as pd
 import requests  # type: ignore[import-untyped]
 
 from data_pipeline.config import PipelineConfig
 from data_pipeline.schema import FetchResult
+from data_pipeline.storage.cache import scrub_secrets
 from data_pipeline.storage.metadata_db import init_db, record_fetch, record_source_version
 from data_pipeline.storage.parquet_store import write_raw
-
 
 BASE_URL = "https://api.stlouisfed.org/fred/series/observations"
 
@@ -72,7 +72,8 @@ def fetch_fred_series(
         )
 
     source_id = f"fred_{series_id}"
-    params = {
+    # Mixed str/int params rejected by requests' stub as dict[str, object].
+    params: dict[str, Any] = {
         "series_id": series_id,
         "api_key": api_key,
         "file_type": "json",
@@ -88,13 +89,14 @@ def fetch_fred_series(
         data = r.json()
     except requests.RequestException as e:
         duration = time.time() - t0
+        scrubbed = scrub_secrets(str(e))
         record_fetch(
             config.metadata_db, source_id, "error",
-            error_message=str(e), duration=duration,
+            error_message=scrubbed, duration=duration,
         )
         return FetchResult(
             source_id=source_id, status="error",
-            error_message=str(e), cache_hit=False,
+            error_message=scrubbed, cache_hit=False,
         )
 
     df = pd.DataFrame(data.get("observations", []))

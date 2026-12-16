@@ -5,11 +5,10 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
-
+from typing import Any, Optional
 
 from data_pipeline.storage.metadata_db import list_all_sources
-from data_pipeline.storage.parquet_store import list_sources, list_entities
+from data_pipeline.storage.parquet_store import list_entities, list_sources
 
 
 def generate_manifest(
@@ -38,7 +37,9 @@ def generate_manifest(
     raw_source_ids = list_sources(raw_dir)
     aligned_entities = list_entities(aligned_dir)
 
-    manifest = {
+    # Explicit dict type: the empty "sources" dict otherwise infers
+    # Collection[str]-like, rejecting the per-source indexed assignment.
+    manifest: dict[str, Any] = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "pipeline_version": pipeline_version,
         "sources": {},

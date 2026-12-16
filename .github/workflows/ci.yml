@@ -61,5 +61,8 @@ jobs:
       - name: Lint pipeline (ruff)
         run: poetry run ruff check data_pipeline/
 
+      - name: Type check pipeline (mypy)
+        run: poetry run mypy data_pipeline/ --ignore-missing-imports
+
       - name: Run pipeline tests (offline only)
         run: poetry run pytest data_pipeline/tests/ -v --tb=short -m "not network"
