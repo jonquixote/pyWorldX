@@ -19,11 +19,13 @@ from __future__ import annotations
 import hashlib
 import io
 import os
+import random
 import re
 import shutil
 import stat as stat_module
 import time
 import uuid
+from collections.abc import Callable
 from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
@@ -36,6 +38,11 @@ import requests  # type: ignore[import-untyped]
 
 from data_pipeline.config import PipelineConfig
 from data_pipeline.schema import FetchResult
+from data_pipeline.storage.cache import (
+    _is_retryable_error,
+    _response_status_code,
+    _retry_delay,
+)
 from data_pipeline.storage.metadata_db import (
     delete_source_version,
     get_source_info,
@@ -208,8 +215,21 @@ def _error_result(
 def fetch_imf_weo(
     config: PipelineConfig,
     local_file: Optional[Path] = None,
+    *,
+    max_attempts: int = 3,
+    base_delay: float = 1.0,
+    max_delay: float = 60.0,
+    sleep: Optional[Callable[[float], None]] = None,
+    rng: Optional[random.Random] = None,
 ) -> FetchResult:
-    """Download IMF World Economic Outlook database."""
+    """Download IMF World Economic Outlook database.
+
+    Only the connect/status phase is retried (bounded, same policy
+    as ``fetch_with_cache``: ConnectionError/Timeout and HTTP
+    429/5xx, never 403/other 4xx, ValueError, or post-200 streaming
+    failures). ``sleep``/``rng`` are injectable for deterministic
+    tests; ``sleep=None`` resolves to ``time.sleep`` at call time.
+    """
     source_id = "imf_weo"
     t0 = time.time()
 
@@ -287,33 +307,61 @@ def fetch_imf_weo(
             t0,
         )
 
+    # Connect/status phase only, with bounded retry. The response of
+    # every failed attempt is closed before retrying or returning;
+    # URL validation above and streaming below are never retried.
+    attempts = max(1, int(max_attempts))
+    sleep_fn = sleep if sleep is not None else time.sleep
+    jitter_rng = rng if rng is not None else random.Random()
     r = None
-    try:
-        r = requests.get(url, timeout=120, stream=True)
-        r.raise_for_status()
-    except requests.HTTPError as e:
-        if r is not None:
-            with suppress(Exception):
-                r.close()
-        status = (
-            getattr(e.response, "status_code", "unknown")
-            if e.response is not None else "unknown"
-        )
-        return _error_result(
-            config, source_id,
-            f"IMF WEO download failed with HTTP {status} for "
-            f"{public_url}: {_scrub_userinfo(str(e))}",
-            t0,
-        )
-    except (requests.RequestException, ValueError) as e:
-        if r is not None:
-            with suppress(Exception):
-                r.close()
-        return _error_result(
-            config, source_id,
-            f"IMF WEO download failed for {public_url}: {_scrub_userinfo(str(e))}",
-            t0,
-        )
+    for attempt in range(attempts):
+        try:
+            r = requests.get(url, timeout=120, stream=True)
+            r.raise_for_status()
+            break
+        except requests.HTTPError as e:
+            if r is not None:
+                with suppress(Exception):
+                    r.close()
+                r = None
+            if attempt < attempts - 1 and _is_retryable_error(e):
+                delay = _retry_delay(e, attempt, base_delay, max_delay, jitter_rng)
+                sleep_fn(delay)
+                continue
+            status = _response_status_code(getattr(e, "response", None))
+            return _error_result(
+                config, source_id,
+                f"IMF WEO download failed with HTTP "
+                f"{status if status is not None else 'unknown'} for "
+                f"{public_url}: {_scrub_userinfo(str(e))}",
+                t0,
+            )
+        except ValueError as e:
+            if r is not None:
+                with suppress(Exception):
+                    r.close()
+                r = None
+            return _error_result(
+                config, source_id,
+                f"IMF WEO download failed for {public_url}: "
+                f"{_scrub_userinfo(str(e))}",
+                t0,
+            )
+        except requests.RequestException as e:
+            if r is not None:
+                with suppress(Exception):
+                    r.close()
+                r = None
+            if attempt < attempts - 1 and _is_retryable_error(e):
+                delay = _retry_delay(e, attempt, base_delay, max_delay, jitter_rng)
+                sleep_fn(delay)
+                continue
+            return _error_result(
+                config, source_id,
+                f"IMF WEO download failed for {public_url}: "
+                f"{_scrub_userinfo(str(e))}",
+                t0,
+            )
 
     # Stream with a size cap: the workbook is ~5 MB; never materialise an
     # unbounded response body from a (mis)configured endpoint. The
