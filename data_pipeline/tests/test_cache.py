@@ -548,6 +548,13 @@ class TestScrubSecrets:
         assert "p@ss" not in out and "ss@host" not in out
         assert out == "https://host.test/x"
 
+    def test_redacts_header_shaped_secrets(self) -> None:
+        out = scrub_secrets("Ocp-Apim-Subscription-Key: HDRSECRET; other=1")
+        assert "HDRSECRET" not in out
+        assert "Subscription-Key: REDACTED" in out or "subscription-key: REDACTED" in out.lower()
+        out2 = scrub_secrets("Authorization: Bearer TOK123 rest")
+        assert "TOK123" not in out2
+
     def test_realistic_requests_message_both_vector_kinds(self) -> None:
         text = (
             "HTTPSConnectionPool(host='api.example.test', port=443): "

@@ -23,6 +23,14 @@ _QUERY_SECRET_RE = re.compile(
     r"((?<![A-Za-z0-9_-])(?:api[-_]?key|subscription[-_]?key|key)=)[^&\s#;]*",
     re.IGNORECASE,
 )
+_HEADER_SECRET_RE = re.compile(
+    r"((?:api[-_]?key|subscription[-_]?key|x-api-key)\s*:\s*)[^\s,;]+",
+    re.IGNORECASE,
+)
+_AUTH_HEADER_RE = re.compile(
+    r"((?:authorization)\s*:\s*(?:Bearer\s+)?)[^\s,;]+",
+    re.IGNORECASE,
+)
 
 
 def scrub_secrets(text: str) -> str:
@@ -35,7 +43,9 @@ def scrub_secrets(text: str) -> str:
     it is logged into a ``FetchResult``/``fetch_log``.
     """
     scrubbed = _USERINFO_RE.sub("://", text)
-    return _QUERY_SECRET_RE.sub(r"\1REDACTED", scrubbed)
+    scrubbed = _QUERY_SECRET_RE.sub(r"\1REDACTED", scrubbed)
+    scrubbed = _HEADER_SECRET_RE.sub(r"\1REDACTED", scrubbed)
+    return _AUTH_HEADER_RE.sub(r"\1REDACTED", scrubbed)
 
 
 
