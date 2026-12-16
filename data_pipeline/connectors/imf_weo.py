@@ -42,6 +42,7 @@ from data_pipeline.storage.cache import (
     _is_retryable_error,
     _response_status_code,
     _retry_delay,
+    scrub_secrets,
 )
 from data_pipeline.storage.metadata_db import (
     delete_source_version,
@@ -164,20 +165,20 @@ def _is_null(value: object) -> bool:
         return False
 
 
-_USERINFO_RE = re.compile(r"://[^/\s@]+@")
-
-
 def _scrub_userinfo(text: str) -> str:
-    """Strip ``user:pass@`` from any URL embedded in free text.
+    """Strip secrets from any URL embedded in free text.
 
-    ``requests`` exception messages embed the raw URL, userinfo included,
-    so scrubbing must apply to exception text too, not just our own URL.
+    Delegates to the shared ``scrub_secrets`` helper: ``requests``
+    exception messages embed the raw URL, userinfo included (and
+    possibly query credentials), so scrubbing must apply to
+    exception text too, not just our own URL. Userinfo stripping
+    behaviour is unchanged from the previous local regex.
     """
-    return _USERINFO_RE.sub("://", text)
+    return scrub_secrets(text)
 
 
 def _public_url(url: str) -> str:
-    """URL safe for logs/records: userinfo (``user:pass@``) stripped."""
+    """URL safe for logs/records: userinfo and query secrets stripped."""
     try:
         parsed = urlparse(url)
         if not parsed.netloc:
@@ -186,7 +187,7 @@ def _public_url(url: str) -> str:
         if ":" in host and not host.startswith("["):
             host = f"[{host}]"
         netloc = f"{host}:{parsed.port}" if parsed.port else host
-        return parsed._replace(netloc=netloc).geturl()
+        return scrub_secrets(parsed._replace(netloc=netloc).geturl())
     except (ValueError, AttributeError, TypeError):
         return _scrub_userinfo(url if isinstance(url, str) else str(url))
 

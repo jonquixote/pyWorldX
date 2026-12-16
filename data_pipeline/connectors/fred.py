@@ -18,9 +18,9 @@ import requests  # type: ignore[import-untyped]
 
 from data_pipeline.config import PipelineConfig
 from data_pipeline.schema import FetchResult
+from data_pipeline.storage.cache import scrub_secrets
 from data_pipeline.storage.metadata_db import init_db, record_fetch, record_source_version
 from data_pipeline.storage.parquet_store import write_raw
-
 
 BASE_URL = "https://api.stlouisfed.org/fred/series/observations"
 
@@ -88,13 +88,14 @@ def fetch_fred_series(
         data = r.json()
     except requests.RequestException as e:
         duration = time.time() - t0
+        scrubbed = scrub_secrets(str(e))
         record_fetch(
             config.metadata_db, source_id, "error",
-            error_message=str(e), duration=duration,
+            error_message=scrubbed, duration=duration,
         )
         return FetchResult(
             source_id=source_id, status="error",
-            error_message=str(e), cache_hit=False,
+            error_message=scrubbed, cache_hit=False,
         )
 
     df = pd.DataFrame(data.get("observations", []))

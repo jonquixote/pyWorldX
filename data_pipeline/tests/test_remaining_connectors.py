@@ -1736,6 +1736,46 @@ class TestIMFWEOConnectorUnit:
         assert fakes[0].closed is True
         assert sleeps == []
 
+    def test_scrub_userinfo_delegates_to_scrub_secrets(self) -> None:
+        from data_pipeline.connectors.imf_weo import _scrub_userinfo
+
+        out = _scrub_userinfo(
+            "https://user:pass@h.test/x?api_key=QUERYSECRET&subscription-key=SUBS"
+            "&key=KEYSECRET&format=json"
+        )
+        assert "pass" not in out
+        assert "QUERYSECRET" not in out
+        assert "SUBS" not in out.replace("subscription-key", "")
+        assert "KEYSECRET" not in out
+        assert out == (
+            "https://h.test/x?api_key=REDACTED"
+            "&subscription-key=REDACTED&key=REDACTED&format=json"
+        )
+
+    def test_query_and_userinfo_secrets_not_logged_on_http_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            "data_pipeline.connectors.imf_weo.requests.get",
+            lambda url, timeout=None, stream=True: _Fake404Response(url),
+        )
+        config = _imf_config(
+            tmp_path,
+            url="https://user:userinfo-secret@example.test/WEOOct2026all.xlsx"
+            "?api_key=querysecret999",
+        )
+
+        from data_pipeline.connectors.imf_weo import fetch_imf_weo
+
+        result = fetch_imf_weo(config)
+        assert result.status == "error"
+        assert "userinfo-secret" not in (result.error_message or "")
+        assert "querysecret999" not in (result.error_message or "")
+        assert "example.test" in (result.error_message or "")
+        rows = _fetch_log_rows(config.metadata_db)
+        assert rows and "userinfo-secret" not in (rows[0][2] or "")
+        assert rows and "querysecret999" not in (rows[0][2] or "")
+
 
 @pytest.mark.network
 class TestIMFWEOConnector:

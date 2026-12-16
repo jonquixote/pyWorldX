@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 import requests
 
-from data_pipeline.storage.cache import fetch_with_cache
+from data_pipeline.storage.cache import fetch_with_cache, scrub_secrets
 
 
 class _FakeResponse:
@@ -363,3 +363,60 @@ class TestFetchWithCacheRetry:
         )
         assert (content, hit) == (b"cached", True)
         assert digest == hashlib.sha256(b"cached").hexdigest()
+
+
+class TestScrubSecrets:
+    """Shared secret scrubbing for log text (item 3)."""
+
+    def test_strips_userinfo(self) -> None:
+        text = "failed for url: https://user:pass123@example.test/x?a=1"
+        out = scrub_secrets(text)
+        assert "pass123" not in out
+        assert "user" not in out
+        assert out == "failed for url: https://example.test/x?a=1"
+
+    def test_redacts_api_key_query_param(self) -> None:
+        text = (
+            "404 for url: https://api.example.test/data"
+            "?series_id=GDP&api_key=SUPERSECRET&file_type=json"
+        )
+        out = scrub_secrets(text)
+        assert "SUPERSECRET" not in out
+        assert "api_key=REDACTED" in out
+        assert "series_id=GDP" in out  # non-secret params preserved
+        assert "file_type=json" in out
+
+    def test_redacts_subscription_key_and_key_params(self) -> None:
+        text = "?subscription-key=SUBSECRET&key=KEYSECRET&format=json"
+        out = scrub_secrets(text)
+        assert "SUBSECRET" not in out and "KEYSECRET" not in out
+        assert "subscription-key=REDACTED" in out
+        assert "key=REDACTED" in out
+        assert "format=json" in out
+
+    def test_redacts_at_end_and_whitespace_boundaries(self) -> None:
+        out = scrub_secrets("boom api_key=TAILSECRET (Caused by stuff)")
+        assert "TAILSECRET" not in out
+        assert "api_key=REDACTED" in out
+
+    def test_case_insensitive_param_names_preserve_name(self) -> None:
+        out = scrub_secrets("?API_KEY=UPPERSECRET&x=1")
+        assert "UPPERSECRET" not in out
+        assert "API_KEY=REDACTED" in out
+
+    def test_does_not_redact_similar_param_names(self) -> None:
+        # ``monkey`` merely contains ``key``; it is not the ``key`` param.
+        out = scrub_secrets("?monkey=business&keyboard=piano")
+        assert out == "?monkey=business&keyboard=piano"
+
+    def test_realistic_requests_message_both_vector_kinds(self) -> None:
+        text = (
+            "HTTPSConnectionPool(host='api.example.test', port=443): "
+            "Max retries exceeded with url: "
+            "https://user:hunter2@api.example.test/v2?api_key=ABC123&x=1 "
+            "(Caused by NewConnectionError)"
+        )
+        out = scrub_secrets(text)
+        assert "hunter2" not in out
+        assert "ABC123" not in out
+        assert "https://api.example.test/v2?api_key=REDACTED&x=1" in out

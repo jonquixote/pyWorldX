@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import random
+import re
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -12,6 +13,25 @@ from typing import Any, Optional
 import requests  # type: ignore[import-untyped]
 
 _RETRY_AFTER_CAP_SECONDS = 60.0
+
+_USERINFO_RE = re.compile(r"://[^/\s@]+@")
+_QUERY_SECRET_RE = re.compile(
+    r"((?:^|[\s?&])(?:api_key|subscription-key|key)=)[^&\s]*", re.IGNORECASE
+)
+
+
+def scrub_secrets(text: str) -> str:
+    """Strip URL userinfo and query credentials from free text.
+
+    Removes ``scheme://user:pass@`` userinfo and redacts query
+    parameters named ``api_key``, ``subscription-key`` or ``key``
+    (``api_key=REDACTED``). ``requests`` exception messages embed
+    the raw URL, so scrubbing must apply to exception text before
+    it is logged into a ``FetchResult``/``fetch_log``.
+    """
+    scrubbed = _USERINFO_RE.sub("://", text)
+    return _QUERY_SECRET_RE.sub(r"\1REDACTED", scrubbed)
+
 
 
 def _response_status_code(response: object) -> Optional[int]:
