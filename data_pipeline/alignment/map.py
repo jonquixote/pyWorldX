@@ -1030,6 +1030,10 @@ ONTOLOGY_MAP: dict[str, list[EntityMapping]] = {
                 TransformSpec("aggregate_world", {
                     "country_col": "country_code",
                     "world_value": "WLD",
+                    # Real GCB has no World aggregate row (verified live
+                    # 2026-12-15: 23,863 country rows, no World row), so
+                    # the fallback sums countries and must label them WLD.
+                    "world_name": "WLD",
                 }),
             ],
             country_filter="world",

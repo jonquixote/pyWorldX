@@ -5,8 +5,9 @@ Auth: None. Direct PDF download.
 Format: PDF.
 Coverage: Global mineral reserves and production, 1996-present.
 
-The connector produces a proxy for non-renewable resources by creating
-a metadata entry. Actual historical mineral stock data is not available
+The connector downloads the MCS PDF for provenance/metadata and
+derives a non-renewable resource proxy from GCP cumulative CO2 (see
+below). Actual historical mineral stock data is not available
 in machine-readable format from USGS (only PDF).
 
 The proxy uses cumulative CO2 emissions from GCP as a proxy for
@@ -16,6 +17,7 @@ is directly proportional to CO2 emissions.
 
 from __future__ import annotations
 
+import logging
 import time
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
@@ -139,13 +141,21 @@ def fetch_usgs(
                     )
                 write_raw(proxy_df, "usgs_nonrenewable_proxy", config.raw_dir)
     except Exception as e:
-        record_fetch(
-            config.metadata_db,
-            "usgs_nonrenewable_proxy",
-            "error",
-            error_message=str(e),
-            duration=time.time() - t0,
-        )
+        # Best-effort: logging failure must not mask the proxy error
+        # or fail the (successful) main fetch.
+        try:
+            record_fetch(
+                config.metadata_db,
+                "usgs_nonrenewable_proxy",
+                "error",
+                error_message=str(e),
+                duration=time.time() - t0,
+            )
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "proxy failure logging failed (best-effort): %s", e,
+                exc_info=True,
+            )
 
     return FetchResult(
         source_id=source_id, status="success",

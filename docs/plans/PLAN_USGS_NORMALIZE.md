@@ -1,6 +1,7 @@
 # Plan: USGS normalization (fix proxy, then standard long form; ScienceBase phase 2)
 
-**Status: PLAN ONLY — awaiting approval. Revised after independent plan
+**Status: PHASE 1 IMPLEMENTED on `agent/usgs-normalize` (see appendix);
+phase 2 (ScienceBase) not started. Revised after independent plan
 review (2026-12-15). Priority: after IMF WEO normalization, and after
 the retry helper in `PLAN_EXTERNAL_FRAGILITY.md` (new fetch consumers
 should inherit it). Supersedes the STATUS lines it corrects.**
@@ -192,3 +193,13 @@ this plan.
 `usgs_mcs` still yields no aligned output by design (metadata only);
 `compute_*`↔`world_production.csv` contract unchanged (no producer
 until Phase 2); repo-wide longest-prefix dispatcher fragility.
+
+**Post-implementation review corrections:** real GCB flat file has
+**no World aggregate row** (verified live 2026-12-15 via the GCP
+connector: 23,863 country rows, no World row), so the alignment
+fallback sums countries — its label is now pinned to `"WLD"` via
+the `world_name` TransformSpec kwarg (was `"World"`), with a
+no-WLD chain test. Proxy failure logging is best-effort (a logging
+failure no longer masks/escapes proxy errors), null-`country_code`
+proxy rows are dropped by the normalizer, and invalid `fetched_at`
+value rows are dropped via coercion (tested).

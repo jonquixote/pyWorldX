@@ -593,7 +593,7 @@ def normalize_usgs(df: pd.DataFrame) -> pd.DataFrame:
     else:
         out["source_variable"] = "nonrenewable_resource_proxy"
 
-    out = out.dropna(subset=["year", "value"])
+    out = out.dropna(subset=["year", "value", "country_code"])
     return out.loc[:, USGS_STANDARD_COLUMNS].reset_index(drop=True)
 
 

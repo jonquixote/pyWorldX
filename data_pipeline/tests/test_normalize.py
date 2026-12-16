@@ -658,6 +658,25 @@ class TestNormalizeUSGS:
         assert [int(y) for y in result["year"]] == [2020]
         assert result["value"].tolist() == [42.0]
 
+    def test_invalid_fetched_at_value_row_is_dropped(self):
+        """errors='coerce' on fetched_at: bad dates drop, no crash."""
+        df = pd.DataFrame({
+            "country_code": ["WLD", "WLD"],
+            "value": [42.0, 43.0],
+            "fetched_at": ["2020-03-15T00:00:00+00:00", "not-a-date"],
+        })
+        result = normalize_source(df, "usgs_nonrenewable_proxy")
+        assert result["value"].tolist() == [42.0]
+
+    def test_null_country_code_rows_dropped(self):
+        df = pd.DataFrame({
+            "country_code": [None, "AND"],
+            "year": [2020, 2020],
+            "value": [1.0, 2.0],
+        })
+        result = normalize_source(df, "usgs_nonrenewable_proxy")
+        assert result["country_code"].tolist() == ["AND"]
+
     def test_fetched_at_only_metadata_keeps_year_column_in_schema(self):
         """Existing fetched_at-only fixture: empty output still has year."""
         df = pd.DataFrame({
@@ -804,6 +823,32 @@ class TestUSGSChain:
         assert set(aligned["source_variable"]) == {
             "nonrenewable_resource_proxy"
         }
+
+    def test_chain_without_wld_row_sums_and_labels_wld(self, tmp_path: Path):
+        """No WLD row in real GCB data: fallback sums, labels 'WLD'."""
+        from data_pipeline.storage.parquet_store import write_raw
+        from data_pipeline.transforms.chain import run_transform_chain
+
+        raw_dir = tmp_path / "raw"
+        aligned_dir = tmp_path / "aligned"
+        raw_dir.mkdir()
+        aligned_dir.mkdir()
+        df = pd.DataFrame({
+            "country_code": ["USA", "CHN", "USA", "CHN"],
+            "year": [2020, 2020, 2021, 2021],
+            "value": [10.0, 20.0, 11.0, 22.0],
+            "unit": ["resource_units"] * 4,
+            "source_id": ["usgs_nonrenewable_proxy"] * 4,
+            "source_variable": ["nonrenewable_resource_proxy"] * 4,
+        })
+        write_raw(df, "usgs_nonrenewable_proxy", raw_dir)
+        paths = run_transform_chain(
+            "usgs_nonrenewable_proxy", raw_dir, aligned_dir, tmp_path / "metadata.db"
+        )
+        assert len(paths) == 1
+        aligned = pd.read_parquet(paths[0])
+        assert aligned["country_code"].tolist() == ["WLD", "WLD"]
+        assert aligned["value"].tolist() == [30.0, 33.0]
 
     def test_chain_metadata_only_returns_empty_without_error(
         self, tmp_path: Path
