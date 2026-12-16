@@ -177,9 +177,9 @@ def fetch_with_cache(
             return cache_file.read_bytes(), _file_hash(cache_file), True
 
     # Fetch from network with bounded retry. Content is materialised
-    # inside the loop so a mid-body ChunkedEncodingError (a
-    # ConnectionError subclass) is retried like any other transient
-    # failure; cache files are written only after success.
+    # inside the loop so a mid-body ChunkedEncodingError is retried
+    # like any other transient failure (see _is_retryable_error);
+    # cache files are written only after success.
     attempts = max(1, int(max_attempts))
     jitter_rng = rng if rng is not None else random.Random()
     for attempt in range(attempts):
