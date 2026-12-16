@@ -74,5 +74,10 @@ module = ["pysd.*", "pyarrow.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-module = ["tests.*", "data_pipeline.*", "run_world3"]
+# data_pipeline.* is deliberately NOT ignored any more: the pipeline code
+# is type-checked under the strict preset above (see
+# docs/plans/PLAN_DEVENV_AND_MYPY.md appendix). Test packages stay
+# excluded — "tests.*" alone does not match data_pipeline.tests.*, so it
+# is listed explicitly.
+module = ["tests.*", "data_pipeline.tests.*", "run_world3"]
 ignore_errors = true
