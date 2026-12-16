@@ -126,7 +126,11 @@ Implemented on `agent/normalize-imf-weo` using offline fixtures only.
 ### Raw-shape characterization
 
 `_make_weo_xlsx()` was written to a temporary workbook and passed through
-`fetch_imf_weo(local_file=…)`. The resulting raw parquet has shape `(4, 10)`
+`fetch_imf_weo(local_file=…)`. This characterization is from the offline
+synthetic builder only — it has no `UNIT`/`INDICATOR`/`METHODOLOGY` columns
+and no divergent-sheet columns like the real ~81-column workbook (see the
+follow-up divergent-workbook end-to-end test added in the review-fix
+commits). The resulting raw parquet has shape `(4, 10)`
 and these columns, in order: `DATASET`, `SERIES_CODE`, `COUNTRY.ID`, `COUNTRY`,
 `2025`, `2026`, `LATEST_ACTUAL_ANNUAL_DATA`, `sheet_name`, `source_id`, and
 `source_variable`. The two year columns are `float64`; all other columns are
@@ -135,7 +139,8 @@ fetch with `COUNTRY.ID="G001"` and `SERIES_CODE="G001.PALLFNFW.A"`.
 
 ### Decisions
 
-- Wide inputs melt only exact `^\d{4}$` headers. Values are numerically coerced,
+- Wide inputs melt only exact four-digit headers (`^\d{4}$`, plus integral-float
+  `2025.0` forms). Values are numerically coerced,
   null/non-numeric observations are dropped, years are integers, and WEO
   metadata columns are excluded from normalized output.
 - `COUNTRY.ID`, `COUNTRY`, `SERIES_CODE`, `UNIT`, `source_id`, and `sheet_name`
@@ -178,5 +183,32 @@ Final verification after all code changes:
 - Normalize/chain/chain-integration/ontology targeted run: **47 passed**.
 - Ruff `E/F/I` over every touched Python file: **all checks passed**.
 
-No live-network run was needed. No implementation issues remain open; only the
-explicitly out-of-scope series-to-ontology mapping remains for phase 2.
+No live-network run was needed.
+
+### Post-implementation review corrections (two reviewers)
+
+- `_standardize_aligned` constructed its frame empty, so the scalar
+  `entity` assignment produced an all-NaN column (pre-existing on
+  `main` for all sources; the aligned-chain test initially caught it
+  and commit `b9e6c01` had replaced that assertion with a filename
+  check). Fixed by constructing with `index=df.index`; the entity
+  assertion is restored. Aligned output now also carries
+  `source_variable`/`sheet_name` when present, so multi-series rows
+  for one country/year remain distinguishable (aligned `imf.weo_raw`
+  is otherwise a lossy concatenation keyed by entity/country/year/unit;
+  normalized output remains authoritative for series identity).
+- Melt hardening: temp value name (pre-existing `value` column no
+  longer collides), duplicate-label detection, integral-float year
+  headers (`2025.0`) accepted, comma/currency strings coerced,
+  non-finite values dropped, empty unit/source defaults,
+  `country_code` fallback id-var, all-null `SERIES_CODE` falls back
+  to `source_variable`, already-long-over-wide precedence documented.
+- `run_transform_chain` now guards its pre-normalization call
+  (logs a transform error and returns `[]` for that source instead
+  of aborting the run).
+- Added a divergent-workbook fetch→normalize→chain end-to-end test
+  (METHODOLOGY.ID vs METHODOLOGY, UNIT-missing sheet, int/str year
+  headers) and independent chain field assertions.
+- Remaining known limitations: series→ontology mapping (phase 2, by
+  design) and the pre-existing `_standardize_aligned` behaviour for
+  non-WEO sources beyond the entity fix (unchanged otherwise).
