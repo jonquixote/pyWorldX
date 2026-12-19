@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import sqlite3
 import zipfile
 from pathlib import Path
@@ -643,34 +644,274 @@ class TestUnPopulationOffline:
         assert "download URL" in (result.error_message or "")
 
 
+def _berkeley_text() -> str:
+    return "\n".join([
+        "% This file contains a detailed summary of the changes in Earth's",
+        "% Global Average Temperature Anomaly with Sea Ice Temperature "
+        "Inferred from Air Temperatures",
+        "% Year, Month,  Anomaly, Unc.,   Anomaly, Unc.,   Anomaly, Unc.,"
+        "   Anomaly, Unc.,   Anomaly, Unc.",
+        "  2020     1     1.200  0.050       NaN    NaN       NaN    NaN"
+        "       NaN    NaN       NaN    NaN",
+        "  2020     2     1.300  0.060     1.250  0.045       NaN    NaN"
+        "       NaN    NaN       NaN    NaN",
+        "  2020     3     1.400  0.070     1.300  0.040     1.100  0.030"
+        "       NaN    NaN       NaN    NaN",
+        "% Global Average Temperature Anomaly with Sea Ice Temperature "
+        "Inferred from Water Temperatures",
+        "  2020     1     1.100  0.040       NaN    NaN       NaN    NaN"
+        "       NaN    NaN       NaN    NaN",
+        "  2021     1     1.500  0.080     1.450  0.050     1.200  0.035"
+        "     1.000  0.025     0.900  0.020",
+    ]) + "\n"
+
+
 class TestManualConnectorsOffline:
     def test_berkeley_local_file_success(self, tmp_path: Path) -> None:
-        local = tmp_path / "Global_complete.txt"
-        local.write_text(
-            "% Berkeley Earth\n2020 1 2020.0 1.20 0.05\n2021 1 2021.0 1.30 0.05\n",
-            encoding="utf-8",
-        )
+        local = tmp_path / "Land_and_Ocean_complete.txt"
+        text = _berkeley_text()
+        local.write_text(text, encoding="utf-8")
         from data_pipeline.connectors.berkeley_earth import fetch_berkeley_earth
 
-        result = fetch_berkeley_earth(_config(tmp_path), local_file=local)
-        assert result.status == "success"
-        assert result.records_fetched == 2
-        df = read_raw("berkeley_earth", tmp_path / "raw")
-        assert df is not None and set(df["year"]) == {2020, 2021}
-        assert set(df["anomaly"]) == {1.2, 1.3}
-
-    def test_berkeley_missing_file_skipped(self, tmp_path: Path) -> None:
-        from data_pipeline.connectors.berkeley_earth import fetch_berkeley_earth
-
-        result = fetch_berkeley_earth(
-            _config(tmp_path), local_file=tmp_path / "absent.txt"
-        )
-        assert result.status == "skipped"
-        # Default raw-dir path resolution (the live test's call shape).
         config = _config(tmp_path)
-        config.raw_dir.mkdir(parents=True, exist_ok=True)
-        default_path = fetch_berkeley_earth(config)
-        assert default_path.status == "skipped"
+        result = fetch_berkeley_earth(config, local_file=local)
+        assert result.status == "success"
+        assert result.records_fetched == 5
+        expected_sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        assert result.checksum_sha256 == expected_sha
+        assert result.source_version == "land_and_ocean_complete"
+        df = read_raw("berkeley_earth", tmp_path / "raw")
+        assert df is not None and len(df) == 5
+        assert list(df.columns) == [
+            "year", "month", "anomaly", "uncertainty",
+            "annual_anomaly", "annual_uncertainty",
+            "five_year_anomaly", "five_year_uncertainty",
+            "ten_year_anomaly", "ten_year_uncertainty",
+            "twenty_year_anomaly", "twenty_year_uncertainty",
+            "sea_ice_method", "source_id", "source_variable", "unit",
+        ]
+        first = df.iloc[0]
+        assert (first["year"], first["month"]) == (2020, 1)
+        assert first["anomaly"] == pytest.approx(1.2)
+        assert first["uncertainty"] == pytest.approx(0.05)
+        assert pd.isna(first["annual_anomaly"])
+        assert df.iloc[1]["annual_anomaly"] == pytest.approx(1.25)
+        assert df.iloc[2]["five_year_anomaly"] == pytest.approx(1.1)
+        assert df.iloc[4]["twenty_year_anomaly"] == pytest.approx(0.9)
+        assert df["sea_ice_method"].tolist() == [
+            "air", "air", "air", "water", "water",
+        ]
+        assert set(df["source_id"]) == {"berkeley_earth"}
+        assert set(df["source_variable"]) == {"temperature_anomaly"}
+        assert set(df["unit"]) == {"degC_anomaly"}
+        assert _fetch_rows(config.metadata_db) == [
+            ("berkeley_earth", "success", None)
+        ]
+        conn = sqlite3.connect(str(config.metadata_db))
+        try:
+            row = conn.execute(
+                "SELECT version, checksum_sha256, records_fetched, url, format "
+                "FROM source_versions WHERE source_id = 'berkeley_earth'"
+            ).fetchone()
+        finally:
+            conn.close()
+        assert row == (
+            "land_and_ocean_complete", expected_sha, 5, str(local), "txt",
+        )
+
+    def test_berkeley_default_local_file_preferred_over_download(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        raw_dir = tmp_path / "raw"
+        raw_dir.mkdir()
+        (raw_dir / "berkeley_earth_land_and_ocean_complete.txt").write_text(
+            _berkeley_text(), encoding="utf-8"
+        )
+
+        def fail_download(**kwargs: object) -> tuple[bytes, str, bool]:
+            raise AssertionError("fetch_with_cache must not be called")
+
+        monkeypatch.setattr(
+            "data_pipeline.connectors.berkeley_earth.fetch_with_cache",
+            fail_download,
+        )
+        from data_pipeline.connectors.berkeley_earth import fetch_berkeley_earth
+
+        result = fetch_berkeley_earth(_config(tmp_path))
+        assert result.status == "success"
+        assert result.records_fetched == 5
+        assert result.cache_hit is False
+
+    def test_berkeley_auto_download_when_no_local_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        content = _berkeley_text().encode("utf-8")
+        sha = hashlib.sha256(content).hexdigest()
+        seen: dict[str, object] = {}
+
+        def fake_cache(**kwargs: object) -> tuple[bytes, str, bool]:
+            seen.update(kwargs)
+            return content, sha, True
+
+        monkeypatch.setattr(
+            "data_pipeline.connectors.berkeley_earth.fetch_with_cache",
+            fake_cache,
+        )
+        from data_pipeline.connectors.berkeley_earth import (
+            DATA_URL,
+            fetch_berkeley_earth,
+        )
+
+        config = _config(tmp_path)
+        result = fetch_berkeley_earth(config)
+        assert result.status == "success"
+        assert result.records_fetched == 5
+        assert result.checksum_sha256 == sha
+        assert result.cache_hit is True
+        assert seen == {
+            "url": DATA_URL,
+            "cache_dir": config.cache_dir,
+            "source_id": "berkeley_earth",
+            "ttl_days": config.cache_ttl_days,
+            "timeout": config.request_timeout_seconds,
+        }
+        assert read_raw("berkeley_earth", tmp_path / "raw") is not None
+        assert _fetch_rows(config.metadata_db) == [
+            ("berkeley_earth", "success", None)
+        ]
+
+    def test_berkeley_missing_explicit_file_skipped(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def fail_download(**kwargs: object) -> tuple[bytes, str, bool]:
+            raise AssertionError("explicit missing local file must not download")
+
+        monkeypatch.setattr(
+            "data_pipeline.connectors.berkeley_earth.fetch_with_cache",
+            fail_download,
+        )
+        from data_pipeline.connectors.berkeley_earth import fetch_berkeley_earth
+
+        config = _config(tmp_path)
+        absent = tmp_path / "absent.txt"
+        result = fetch_berkeley_earth(config, local_file=absent)
+        assert result.status == "skipped"
+        assert str(absent) in (result.error_message or "")
+        directory_result = fetch_berkeley_earth(config, local_file=tmp_path)
+        assert directory_result.status == "skipped"
+        assert "not a regular file" in (directory_result.error_message or "")
+        assert read_raw("berkeley_earth", tmp_path / "raw") is None
+        assert not config.metadata_db.exists()
+
+    def test_berkeley_auto_download_failure_skipped(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def fail_cache(**kwargs: object) -> tuple[bytes, str, bool]:
+            raise requests.ConnectionError(
+                "network down https://user:pass@example.test/?api_key=secret123"
+            )
+
+        monkeypatch.setattr(
+            "data_pipeline.connectors.berkeley_earth.fetch_with_cache",
+            fail_cache,
+        )
+        from data_pipeline.connectors.berkeley_earth import (
+            DATA_URL,
+            DEFAULT_LOCAL_NAME,
+            fetch_berkeley_earth,
+        )
+
+        config = _config(tmp_path)
+        result = fetch_berkeley_earth(config)
+        assert result.status == "skipped"
+        msg = result.error_message or ""
+        assert DATA_URL in msg
+        assert str(config.raw_dir / DEFAULT_LOCAL_NAME) in msg
+        assert "nasa_giss" in msg
+        assert "secret123" not in msg
+        rows = _fetch_rows(config.metadata_db)
+        assert len(rows) == 1
+        assert rows[0][0] == "berkeley_earth"
+        assert rows[0][1] == "skipped"
+        assert "secret123" not in (rows[0][2] or "")
+        assert read_raw("berkeley_earth", tmp_path / "raw") is None
+
+    def test_berkeley_malformed_file_is_logged_error(self, tmp_path: Path) -> None:
+        local = tmp_path / "bad.txt"
+        local.write_text(
+            "% Berkeley Earth\n2020 1 2020.0 1.20 0.05\n", encoding="utf-8"
+        )
+        from data_pipeline.connectors.berkeley_earth import fetch_berkeley_earth
+
+        config = _config(tmp_path)
+        result = fetch_berkeley_earth(config, local_file=local)
+        assert result.status == "error"
+        assert "Expected 12 columns on line 2" in (result.error_message or "")
+        rows = _fetch_rows(config.metadata_db)
+        assert len(rows) == 1 and rows[0][1] == "error"
+        assert read_raw("berkeley_earth", tmp_path / "raw") is None
+
+    def test_berkeley_unreadable_local_file_logged_error(
+        self, tmp_path: Path
+    ) -> None:
+        local = tmp_path / "unreadable.txt"
+        local.write_text(_berkeley_text(), encoding="utf-8")
+        local.chmod(0o000)
+        try:
+            if os.access(local, os.R_OK):
+                pytest.skip("chmod 0o000 not effective (running as root?)")
+            from data_pipeline.connectors.berkeley_earth import (
+                fetch_berkeley_earth,
+            )
+
+            config = _config(tmp_path)
+            result = fetch_berkeley_earth(config, local_file=local)
+            assert result.status == "error"
+            assert "Could not read local Berkeley Earth file" in (
+                result.error_message or ""
+            )
+            assert str(local) in (result.error_message or "")
+            rows = _fetch_rows(config.metadata_db)
+            assert len(rows) == 1
+            assert rows[0][0] == "berkeley_earth"
+            assert rows[0][1] == "error"
+            assert read_raw("berkeley_earth", tmp_path / "raw") is None
+        finally:
+            local.chmod(0o644)
+
+    def test_berkeley_file_with_bom_parses(self, tmp_path: Path) -> None:
+        local = tmp_path / "bom.txt"
+        local.write_bytes(b"\xef\xbb\xbf" + _berkeley_text().encode("utf-8"))
+        from data_pipeline.connectors.berkeley_earth import fetch_berkeley_earth
+
+        config = _config(tmp_path)
+        result = fetch_berkeley_earth(config, local_file=local)
+        assert result.status == "success"
+        assert result.records_fetched == 5
+
+    def test_berkeley_parse_validation_and_land_only_rows(self) -> None:
+        from data_pipeline.connectors.berkeley_earth import parse_berkeley_earth
+
+        land_only = (
+            "% Complete TAVG\n"
+            "\n"
+            "  1750     1    -0.252  3.265       NaN    NaN"
+            "       NaN    NaN       NaN    NaN       NaN    NaN\n"
+        )
+        df = parse_berkeley_earth(land_only)
+        assert len(df) == 1
+        assert pd.isna(df.iloc[0]["sea_ice_method"])
+        assert df.iloc[0]["anomaly"] == pytest.approx(-0.252)
+        assert pd.isna(df.iloc[0]["annual_anomaly"])
+
+        with pytest.raises(ValueError, match="Month out of range"):
+            parse_berkeley_earth("2020 13 1 1 1 1 1 1 1 1 1 1\n")
+        with pytest.raises(ValueError, match="Invalid year/month"):
+            parse_berkeley_earth("2020 1.5 1 1 1 1 1 1 1 1 1 1\n")
+        with pytest.raises(ValueError, match="Invalid numeric value"):
+            parse_berkeley_earth("2020 1 1 1 1 1 1 1 1 1 1 x\n")
+        with pytest.raises(ValueError, match="No data rows"):
+            parse_berkeley_earth("% only comments\n\n")
 
     def test_climate_watch_skipped_without_network(self, tmp_path: Path) -> None:
         from data_pipeline.connectors.climate_watch import fetch_climate_watch
