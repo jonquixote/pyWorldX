@@ -8,7 +8,7 @@ per Section 6.1.
 from __future__ import annotations
 
 import math
-from typing import Callable
+from collections.abc import Callable
 
 from pyworldx.core.quantities import Quantity
 

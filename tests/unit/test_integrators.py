@@ -17,7 +17,7 @@ import math
 
 import pytest
 
-from pyworldx.core.integrators import IntegrationError, rk4_step
+from pyworldx.core.integrators import IntegrationError, euler_step, rk4_step
 from pyworldx.core.quantities import POLLUTION_UNITS, Quantity
 
 
@@ -127,3 +127,53 @@ class TestRK4Guards:
         state = {"x": Quantity(1.0, "test")}
         with pytest.raises(IntegrationError, match="[Ii]nf"):
             rk4_step(self.inf_derivatives, 0.0, state, 1.0)
+
+    def test_rk4_preserves_stocks_not_updated_by_derivatives(self) -> None:
+        seen_extra_values: list[float] = []
+
+        def derivative(
+            t: float, state: dict[str, Quantity]
+        ) -> dict[str, Quantity]:
+            seen_extra_values.append(state["Q"].magnitude)
+            return {"P": Quantity(-1.0, POLLUTION_UNITS)}
+
+        state = {
+            "P": Quantity(10.0, POLLUTION_UNITS),
+            "Q": Quantity(5.0, POLLUTION_UNITS),
+        }
+        new_state = rk4_step(derivative, 0.0, state, 1.0)
+        assert new_state["P"].magnitude == pytest.approx(9.0)
+        assert new_state["P"].unit == POLLUTION_UNITS
+        assert new_state["Q"].magnitude == 5.0
+        assert new_state["Q"].unit == POLLUTION_UNITS
+        assert seen_extra_values == [5.0, 5.0, 5.0, 5.0]
+
+
+class TestEuler:
+    @staticmethod
+    def derivatives(
+        t: float, state: dict[str, Quantity]
+    ) -> dict[str, Quantity]:
+        return {"P": Quantity(-2.0, POLLUTION_UNITS)}
+
+    def test_euler_updates_present_and_preserves_absent_stocks(self) -> None:
+        state = {
+            "P": Quantity(10.0, POLLUTION_UNITS),
+            "Q": Quantity(3.0, POLLUTION_UNITS),
+        }
+        new_state = euler_step(self.derivatives, 0.0, state, 0.5)
+        assert new_state["P"].magnitude == pytest.approx(9.0)
+        assert new_state["P"].unit == POLLUTION_UNITS
+        assert new_state["Q"].magnitude == 3.0
+        assert new_state["Q"].unit == POLLUTION_UNITS
+
+    def test_euler_nan_derivative_raises(self) -> None:
+        def nan_derivatives(
+            t: float, state: dict[str, Quantity]
+        ) -> dict[str, Quantity]:
+            return {"P": Quantity(float("nan"), POLLUTION_UNITS)}
+
+        with pytest.raises(IntegrationError, match="Euler at t=2.0"):
+            euler_step(
+                nan_derivatives, 2.0, {"P": Quantity(1.0, POLLUTION_UNITS)}, 1.0
+            )

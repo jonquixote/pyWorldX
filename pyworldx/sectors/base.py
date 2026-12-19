@@ -48,7 +48,6 @@ class BaseSector(Protocol):
 
     def init_stocks(self, ctx: RunContext) -> dict[str, Quantity]:
         """Return initial stock values with units."""
-        ...
 
     def compute(
         self,
@@ -62,20 +61,15 @@ class BaseSector(Protocol):
         Returns a dict of named Quantity outputs including derivatives
         of stocks (prefixed with 'd_' by convention) and auxiliary values.
         """
-        ...
 
     def algebraic_loop_hints(self) -> list[dict[str, object]]:
         """Declare intra-sector algebraic loop expectations."""
-        ...
 
     def metadata(self) -> dict[str, object]:
         """Return sector metadata per Section 5.4."""
-        ...
 
     def declares_reads(self) -> list[str]:
         """Names of variables this sector reads from other sectors."""
-        ...
 
     def declares_writes(self) -> list[str]:
         """Names of variables this sector writes to shared state."""
-        ...

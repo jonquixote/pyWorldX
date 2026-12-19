@@ -533,6 +533,36 @@ confirm the numbers in the CI environment (margin to each floor is
 amendment itself was made under the delegated follow-up instruction
 and should be confirmed on the PR.
 
+### Coverage-gap batches (2026-12-18)
+
+Implemented `docs/plans/PLAN_COVERAGE_GAPS.md` steps 1–5 and 7 on
+`agent/coverage-gaps` (step 6 `scenarios/runner.py` tests deferred to
+the scenarios execution plan, which owns the runner wiring). Baseline
+1414 passed / 1 skipped / 20 deselected → **1488 passed, 1 skipped,
+20 deselected**; metric movement (offline default suite, Python 3.14):
+
+| Metric | 2026-12-15 baseline | 2026-12-18 after batches |
+|---|---:|---:|
+| Lines/statements | 91.72% (4367/4761) | 96.21% (4547/4726) |
+| Branches | 79.26% (894/1128) | 88.65% (1000/1128) |
+| Functions | 86.63% (350/404) | 93.16% (368/395) |
+| Combined | 89.34% | 94.76% |
+
+Deleted dead `pyworldx/core/state.py` (28 statements, 9 functions) per
+the scenarios step-1 deletion decision (gate on main; finalized audit
+appendix on `agent/next-batch`), and added tests for the six re-export
+shims, `Quantity` error branches, integrator/Euler edge steps,
+`RunContext`/Protocol stubs (docstring-only stubs remove unreachable
+coverage arcs), validation sector/regression harnesses,
+normalization/interpolation/units, report builders, and uncertainty
+decomposition/formatting — every listed module is now 100%
+lines+branches. Floors in `.coverage-thresholds.json` raised from
+90/78/85/88 to lines/statements 95, branches 88, functions 90, combined
+93 (restated targets). Local py3.14
+`coverage run --branch -m pytest && coverage json && python
+scripts/check_coverage.py` passes; py3.12 CI verification through
+`coverage.yml` remains pending owner push/workflow dispatch.
+
 ## 14. Offline counterparts for the 19 live tests + scheduled network tripwire
 
 Task 2 (`fb5abfe`, `7c06b61`, `389b43b`): new

@@ -1,8 +1,12 @@
 # Plan: close pyworldx coverage gaps (measured, prioritized)
 
-**Status: PLAN ONLY — awaiting approval. Baseline measured 2026-12
-(plan §13): pyworldx 91.72% lines / 79.26% branches / 86.63% functions
-over 4761 statements; ratchet floors now 90/78/85 (combined 88) in CI.**
+**Status: IMPLEMENTED 2026-12-18 on `agent/coverage-gaps`
+(steps 1–5 + 7; step 6 runner execution tests deferred until
+`PLAN_SCENARIOS_V2_EXECUTION` lands its runner wiring). Measured
+2026-12-18 on the offline default suite (Python 3.14): pyworldx 96.21%
+lines / 88.65% branches / 93.16% functions over 4726 statements;
+floors raised to lines/statements 95 / branches 88 / functions 90 /
+combined 93.**
 
 ## Evidence (2026-12-15 measurement, offline default suite)
 
@@ -76,14 +80,58 @@ branches / ~96.5% lines. Targets below are restated accordingly.
    ~96.5%/~89.4%); verify each ratchet on a CI coverage dispatch
    (py3.12) before raising floors above local py3.14 measurements.
 
+## Results (2026-12-18)
+
+Implemented steps 1–5 and 7 on `agent/coverage-gaps` off `main` (`270c671`):
+
+- **Step 1/2:** deleted dead `pyworldx/core/state.py` (28 statements,
+  9 functions; deletion gate recorded in main's scenarios plan,
+  finalized audit appendix on `agent/next-batch`) and added
+  `tests/unit/test_calibration_shims.py` pinning identity/`__all__` for
+  the six re-export shims.
+- **Step 3:** `core/quantities.py` (dropped a dead ternary, modernized
+  `__pow__` annotation), `core/integrators.py` (RK4 untouched stocks,
+  Euler happy/absent/NaN paths), `sectors/base.py` (RunContext success
+  path; protocol stubs converted to docstring-only bodies) — all
+  100% lines+branches.
+- **Step 4:** new `tests/unit/test_validation_harness.py` covers
+  `validation/sector_tests.py` and `validation/regression_tests.py`
+  (17 tests) — both 100% lines+branches.
+- **Step 5:** extended `test_data_transforms.py`
+  (`normalization`, `interpolation`, `units`), added `test_reports.py`,
+  extended `test_forecasting_extras.py` (`uncertainty.py`) — all five
+  modules 100% lines+branches.
+- **Suite:** 1414 passed, 1 skipped, 20 deselected → **1488 passed,
+  1 skipped, 20 deselected** (1487 + a review follow-up pinning the
+  uncertainty normalization block with a two-type × two-member case).
+- **Metrics (offline default suite, Python 3.14):** lines/statements
+  91.72% (4367/4761) → **96.21% (4547/4726)**; branches 79.26%
+  (894/1128) → **88.65% (1000/1128)**; functions 86.63% (350/404) →
+  **93.16% (368/395)**; combined 89.34% → **94.76%**.
+- **Step 7 ratchet:** `.coverage-thresholds.json` raised to
+  lines/statements 95, branches 88, functions 90, combined 93 (restated
+  targets; branch margin is deliberately thin). Local py3.14
+  `scripts/check_coverage.py` passes; **py3.12 CI verification via
+  `coverage.yml` remains pending owner push/dispatch** (no push
+  credentials locally).
+- **Step 6 deferred:** `scenarios/runner.py` is still 61.43% lines /
+  55.56% branches (27 missing lines, 8 branch misses) because
+  `PLAN_SCENARIOS_V2_EXECUTION` steps 2–3 own the runner wiring. It is
+  now the largest remaining gap; next are `adapters/base.py` (83.33%),
+  `forecasting/ensemble.py` (86.57%), `adapters/wiliam_adapter.py`
+  (86.84%), `presets.py` (87.88%) and `core/engine.py` (88.29%).
+
 ## Files touched (expected)
 
-- Tests: `tests/unit/test_quantities.py` (exists — extend),
-  `test_integrators.py`, new `test_calibration_shims.py`,
-  `test_validation_harness.py`, scenario runner tests
-- Possibly: delete `pyworldx/core/state.py` (step 1 decision)
-- `.coverage-thresholds.json`, `.github/workflows/coverage.yml` (floor bumps)
-- `docs/plans/PLAN_FIX_TESTS.md` §13 addendum per batch
+- Tests: `tests/unit/test_quantities.py` (extended),
+  `test_integrators.py` (extended), `test_calibration_shims.py` (new),
+  `test_validation_harness.py` (new), `test_sectors_base.py` (new),
+  `test_data_transforms.py` (extended), `test_reports.py` (new),
+  `test_forecasting_extras.py` (extended)
+- Deleted: `pyworldx/core/state.py` (step 1 decision)
+- `.coverage-thresholds.json` (raised floors); no workflow edit needed
+  (checker reads the thresholds file)
+- `docs/plans/PLAN_FIX_TESTS.md` §13 addendum
 
 ## Risks / open questions
 
