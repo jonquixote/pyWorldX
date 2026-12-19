@@ -6,12 +6,15 @@ and emits harmonized RunResult sets.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any
 
 import numpy as np
 
+from pyworldx.core.engine import StockApplier
+from pyworldx.core.quantities import Quantity
 from pyworldx.core.result import RunResult
 from pyworldx.scenarios.scenario import Scenario
 
@@ -45,12 +48,102 @@ class ScenarioSuiteResult:
 def build_policy_applier(
     scenario: Scenario,
 ) -> Callable[[dict[str, float], float], dict[str, float]] | None:
-    """Build a policy applier callable from a Scenario's policy events."""
-    if not scenario.policy_events:
+    """Build an anchored policy applier from a Scenario's policy events.
+
+    Parameter events are evaluated against a per-run baseline captured on
+    the first policy-slot call, so STEP/PULSE/RAMP do not compound on
+    their own previous output (the historical bug). The returned callable
+    exposes ``policy_targets`` for the engine's multiplier seeding and
+    registrar interaction.
+    """
+    parameter_events = [
+        event
+        for event in scenario.policy_events
+        if event.target_kind == "parameter"
+    ]
+    if not parameter_events:
         return None
 
+    baselines: dict[str, float] | None = None
+
     def applier(values: dict[str, float], t: float) -> dict[str, float]:
-        return scenario.apply_policies(values, t)
+        nonlocal baselines
+        if baselines is None:
+            baselines = {}
+            for event in parameter_events:
+                if (
+                    event.target in values
+                    and event.target not in baselines
+                ):
+                    baselines[event.target] = values[event.target]
+        result = dict(values)
+        offsets: dict[str, float] = {}
+        for event in parameter_events:
+            baseline = baselines.get(event.target)
+            if baseline is None:
+                continue
+            offsets[event.target] = offsets.get(event.target, 0.0) + (
+                event.apply(baseline, t) - baseline
+            )
+        for target, offset in offsets.items():
+            result[target] = baselines[target] + offset
+        return result
+
+    applier.policy_targets = frozenset(event.target for event in parameter_events)
+    return applier
+
+
+def build_stock_applier(scenario: Scenario) -> StockApplier | None:
+    """Build a one-shot stock-event applier from a Scenario.
+
+    Events are identified by their index in ``scenario.policy_events`` and
+    applied when the master step crosses ``event.t_start``
+    (``prev_t < t_start <= t``). Each event mutates ``all_stocks`` in
+    place (``after = before * (1 - magnitude)``) and returns a provenance
+    record. Unknown stock names raise ``KeyError`` rather than being
+    silently skipped.
+    """
+    stock_events = [
+        (index, event)
+        for index, event in enumerate(scenario.policy_events)
+        if event.target_kind == "stock"
+    ]
+    if not stock_events:
+        return None
+
+    def applier(
+        all_stocks: dict[str, Quantity],
+        prev_t: float,
+        t: float,
+        applied: set[int],
+    ) -> tuple[list[dict[str, Any]], set[int]]:
+        records: list[dict[str, Any]] = []
+        newly_applied: set[int] = set()
+        for index, event in stock_events:
+            if index in applied or index in newly_applied:
+                continue
+            if not (prev_t < event.t_start <= t):
+                continue
+            if event.target not in all_stocks:
+                raise KeyError(
+                    f"Stock policy event targets unknown stock "
+                    f"'{event.target}'"
+                )
+            stock = all_stocks[event.target]
+            before = stock.magnitude
+            fraction = event.magnitude if event.magnitude is not None else 0.0
+            after = before * (1.0 - fraction)
+            all_stocks[event.target] = Quantity(after, stock.unit)
+            records.append(
+                {
+                    "target": event.target,
+                    "t": t,
+                    "before": before,
+                    "after": after,
+                }
+            )
+            newly_applied.add(index)
+        return records, applied | newly_applied
 
     return applier
 
@@ -93,6 +186,7 @@ def _run_single_scenario(
         t_start=float(scenario.start_year - 1900),
         t_end=float(scenario.end_year - 1900),
         policy_applier=build_policy_applier(scenario),
+        stock_applier=build_stock_applier(scenario),
         exogenous_injector=build_exogenous_injector(scenario),
         **engine_kwargs,
     )

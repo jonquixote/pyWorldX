@@ -7,9 +7,10 @@ ScenarioRunner: parallel scenario execution
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Callable
+from typing import Any, Literal
 
 import pandas as pd
 
@@ -36,6 +37,11 @@ class PolicyEvent:
         rate: rate of change (RAMP)
         custom_fn: custom transformation (CUSTOM shape)
         description: human-readable description
+        target_kind: "parameter" (shared/parameter values, default) or
+            "stock" (one-shot multiplicative stock destruction; see
+            ``magnitude``). Stock events must use STEP or PULSE with
+            ``t_end=None`` and ``0 <= magnitude <= 1`` (the destroyed
+            fraction).
     """
 
     target: str
@@ -46,13 +52,40 @@ class PolicyEvent:
     rate: float | None = None
     custom_fn: Callable[[float, float], float] | None = None
     description: str = ""
+    target_kind: Literal["parameter", "stock"] = "parameter"
+
+    def __post_init__(self) -> None:
+        if self.target_kind not in ("parameter", "stock"):
+            raise ValueError(
+                f"target_kind must be 'parameter' or 'stock', got {self.target_kind!r}"
+            )
+        if self.target_kind != "stock":
+            return
+        if self.shape not in (PolicyShape.STEP, PolicyShape.PULSE):
+            raise ValueError(
+                "stock policy events support STEP or PULSE shapes only"
+            )
+        if self.t_end is not None:
+            raise ValueError("stock policy events must have t_end=None")
+        if self.magnitude is None or not 0.0 <= self.magnitude <= 1.0:
+            raise ValueError(
+                "stock policy events require magnitude in [0.0, 1.0]"
+            )
 
     def apply(self, baseline_value: float, t: float) -> float:
         """Apply this policy to a baseline value at time t.
 
+        Pure parameter-path transform. Stock events must be applied by
+        the stock applier (``build_stock_applier``), never through this
+        method.
+
         Returns:
             Modified value after policy application
         """
+        if self.target_kind == "stock":
+            raise ValueError(
+                "PolicyEvent.apply() is only valid for target_kind='parameter'"
+            )
         if t < self.t_start:
             return baseline_value
 
@@ -93,7 +126,7 @@ class Scenario:
     start_year: int
     end_year: int
     parameter_overrides: dict[str, float] = field(default_factory=dict)
-    exogenous_overrides: dict[str, "pd.Series[Any]"] = field(
+    exogenous_overrides: dict[str, pd.Series[Any]] = field(
         default_factory=dict
     )
     policy_events: list[PolicyEvent] = field(default_factory=list)
@@ -102,9 +135,17 @@ class Scenario:
     def apply_policies(
         self, values: dict[str, float], t: float
     ) -> dict[str, float]:
-        """Apply all policy events to current values at time t."""
+        """Apply all parameter policy events to current values at time t.
+
+        Stock events are ignored here; they are applied by
+        ``build_stock_applier``. Note this is the non-anchored pure
+        transform; the engine uses ``build_policy_applier`` for
+        anchored, once-per-run baseline capture.
+        """
         result = dict(values)
         for event in self.policy_events:
+            if event.target_kind != "parameter":
+                continue
             if event.target in result:
                 result[event.target] = event.apply(
                     result[event.target], t
@@ -121,7 +162,7 @@ class Scenario:
         extra_overrides: dict[str, float] | None = None,
         policy_events: list[PolicyEvent] | None = None,
         tags: list[str] | None = None,
-    ) -> "Scenario":
+    ) -> Scenario:
         """Create a Scenario from a ModelPreset.
 
         Merges the preset's parameter overrides with any extra_overrides.
@@ -154,7 +195,7 @@ class Scenario:
         )
 
 
-def apply_parameter_overrides(scenario: "Scenario", sectors: list[Any]) -> None:
+def apply_parameter_overrides(scenario: Scenario, sectors: list[Any]) -> None:
     """Mutate sector instances in-place with scenario.parameter_overrides.
 
     Format: "{sector_name}.{attr}" → value

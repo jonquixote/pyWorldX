@@ -7,18 +7,18 @@ All scenarios are Scenario factories that return Scenario objects
 with appropriate parameter_overrides and policy_events.
 
 Note: Some scenarios describe mechanisms that require v2 engine features
-not yet implemented (e.g., stock destruction, energy ceiling toggle,
-phosphorus recycling control). These scenarios define the conceptual
-intent and use parameter_overrides where possible. Full execution
-requires the corresponding engine features.
+not yet implemented (e.g., energy ceiling toggle, TNDS=0, phosphorus
+recycling control). These scenarios define the conceptual intent and use
+parameter_overrides where possible. Stock destruction and anchored
+supply-multiplier ramps are implemented (engine stock events, 2026-12).
 """
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from pyworldx.scenarios.scenario import PolicyEvent, PolicyShape, Scenario
-
 
 # ── Scenario 1: Carrington Event ──────────────────────────────────────
 
@@ -31,10 +31,9 @@ def carrington_event(
 
     Tests: re-industrialization prohibited by debt overhang.
 
-    Note: Direct IC stock destruction requires engine-level stock
-    modification (not yet supported by PolicyEvent). For now, this
-    scenario documents the intent. Full execution requires adding
-    a stock-destruction mechanism to the engine.
+    The IC destruction is a stock policy event applied once at
+    ``destruction_year``; the two energy-disruption STEP events remain
+    parameter/shared-auxiliary events.
     """
     # Relative time: destruction_year - 1900 (engine uses t=0→1900)
     t_event = float(destruction_year - 1900)
@@ -50,8 +49,20 @@ def carrington_event(
         start_year=1900,
         end_year=2200,
         policy_events=[
+            # Direct IC stock destruction (one-shot multiplicative event)
+            PolicyEvent(
+                target="IC",
+                shape=PolicyShape.STEP,
+                t_start=t_event,
+                magnitude=ic_destruction_fraction,
+                target_kind="stock",
+                description=(
+                    f"Instantaneous destruction of "
+                    f"{ic_destruction_fraction * 100:.0f}% of industrial "
+                    f"capital at year {destruction_year}"
+                ),
+            ),
             # Simulate EMP-induced grid destruction: 5-year energy supply disruption
-            # (direct IC stock destruction requires engine v3 stock-mutation API)
             PolicyEvent(
                 target="supply_multiplier_fossil",
                 shape=PolicyShape.STEP,
@@ -139,9 +150,9 @@ def absolute_decoupling() -> Scenario:
     Result: GDP grows without bound — proving that infinite decoupling
     is only possible by breaking thermodynamic constraints.
 
-    Note: Overrides 3-5 require v2 engine features (CentralRegistrar toggle,
-    TNDS parameter, phosphorus recycling control). Parameters 1-2 are
-    implemented via parameter_overrides.
+    Overrides 1-3 are implemented: β/FCAOR parameter overrides plus
+    anchored supply-multiplier ramps (fossil → 0, sustainable → 3×).
+    Overrides 4-5 (TNDS=0, phosphorus recycling control) remain pending.
     """
     return Scenario(
         name="absolute_decoupling",
@@ -149,8 +160,9 @@ def absolute_decoupling() -> Scenario:
             "Null hypothesis test: thermodynamic overrides that should "
             "produce infinite GDP growth, proving absolute decoupling "
             "requires violating physical laws. "
-            "Implemented: β=0 (Cobb-Douglas), FCAOR clamped to 0.05. "
-            "Pending: energy ceiling toggle, TNDS=0, phosphorus recycling."
+            "Implemented: β=0 (Cobb-Douglas), FCAOR clamped to 0.05, "
+            "anchored fossil/sustainable supply ramps. "
+            "Pending: TNDS=0, phosphorus recycling."
         ),
         start_year=1900,
         end_year=2200,
@@ -230,10 +242,11 @@ def energiewende(
     Tests: Non-Discretionary Investment rises from 24% to 36% as massive
     capital reallocation is required for energy transition infrastructure.
 
-    Note: The time-varying fossil phaseout ramp requires a dynamic
-    policy mechanism (PolicyShape.RAMP on a phaseout parameter).
-    For now, the scenario documents the intent. Full execution
-    requires a time-varying energy mix parameter.
+    The phaseout is an anchored RAMP on ``supply_multiplier_fossil``
+    (1.0 → 0.1) and ``supply_multiplier_sustainable`` (1.0 → 3.0). The
+    engine seeds the neutral multipliers, anchors the ramps to their
+    baseline, and the CentralRegistrar (when enabled) layers the policy
+    factor on top of its physical allocation.
     """
     return Scenario(
         name="energiewende",
