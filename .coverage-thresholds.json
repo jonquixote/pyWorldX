@@ -1,12 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$comment": "Coverage thresholds for orchestrator agents and CI. Portable across projects — adjust values per-repo. Values are measured ratchet floors for pyworldx (source per .coveragerc), measured 2026-12 on the offline default suite: lines/statements 91.72% (4367/4761), branches 79.26% (894/1128), functions 86.63% (350/404 named functions with non-empty executed_lines in coverage JSON, excluding the '' module pseudo-function; methods and zero-statement defs count in the denominator), combined 89.34%. Raise floors as coverage improves; the previous flat 100% was never measured or enforced (no CI coverage step existed). Touched data_pipeline modules are at 100% lines+branches (docs/plans/PLAN_FIX_TESTS.md sections 12-13).",
+  "$comment": "Coverage thresholds for orchestrator agents and CI. Portable across projects — adjust values per-repo. Values are measured ratchet floors for pyworldx (source per .coveragerc), measured 2026-12-18 on the offline default suite (Python 3.14, after coverage-gap batches): lines/statements 96.21% (4547/4726), branches 88.65% (1000/1128), functions 93.16% (368/395 named functions with non-empty executed_lines in coverage JSON, excluding the '' module pseudo-function; methods and zero-statement defs count in the denominator), combined 94.76%. Previous baseline: 91.72% (4367/4761) lines/statements, 79.26% (894/1128) branches, 86.63% (350/404) functions, 89.34% combined. Floors were raised to the restated targets (lines/statements 95, branches 88, functions 90, combined 93); py3.12 CI verification via coverage.yml remains pending owner push/dispatch. Raise floors as coverage improves; the previous flat 100% was never measured or enforced (no CI coverage step existed). Touched data_pipeline modules are at 100% lines+branches (docs/plans/PLAN_FIX_TESTS.md sections 12-13).",
   "thresholds": {
-    "lines": 90,
-    "branches": 78,
-    "functions": 85,
-    "statements": 90,
-    "combined": 88
+    "lines": 95,
+    "branches": 88,
+    "functions": 90,
+    "statements": 95,
+    "combined": 93
   },
   "enforcement": {
     "command": "coverage run --branch -m pytest && coverage json -o coverage.json && python scripts/check_coverage.py coverage.json",
