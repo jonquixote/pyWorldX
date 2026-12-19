@@ -85,7 +85,8 @@ branches / ~96.5% lines. Targets below are restated accordingly.
 Implemented steps 1–5 and 7 on `agent/coverage-gaps` off `main` (`270c671`):
 
 - **Step 1/2:** deleted dead `pyworldx/core/state.py` (28 statements,
-  9 functions; scenarios step-1 decision) and added
+  9 functions; deletion gate recorded in main's scenarios plan,
+  finalized audit appendix on `agent/next-batch`) and added
   `tests/unit/test_calibration_shims.py` pinning identity/`__all__` for
   the six re-export shims.
 - **Step 3:** `core/quantities.py` (dropped a dead ternary, modernized
@@ -98,10 +99,11 @@ Implemented steps 1–5 and 7 on `agent/coverage-gaps` off `main` (`270c671`):
   (17 tests) — both 100% lines+branches.
 - **Step 5:** extended `test_data_transforms.py`
   (`normalization`, `interpolation`, `units`), added `test_reports.py`,
-  extended `test_forecasting_extras.py` (`uncertainty.py`) — all four
-  100% lines+branches.
-- **Suite:** 1414 passed, 1 skipped, 20 deselected → **1487 passed,
-  1 skipped, 20 deselected**.
+  extended `test_forecasting_extras.py` (`uncertainty.py`) — all five
+  modules 100% lines+branches.
+- **Suite:** 1414 passed, 1 skipped, 20 deselected → **1488 passed,
+  1 skipped, 20 deselected** (1487 + a review follow-up pinning the
+  uncertainty normalization block with a two-type × two-member case).
 - **Metrics (offline default suite, Python 3.14):** lines/statements
   91.72% (4367/4761) → **96.21% (4547/4726)**; branches 79.26%
   (894/1128) → **88.65% (1000/1128)**; functions 86.63% (350/404) →

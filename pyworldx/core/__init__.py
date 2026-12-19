@@ -1,1 +1,1 @@
-"""Core engine primitives: quantities, state, integration, graph."""
+"""Core engine primitives: quantities, integration, graph."""

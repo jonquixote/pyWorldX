@@ -538,7 +538,7 @@ and should be confirmed on the PR.
 Implemented `docs/plans/PLAN_COVERAGE_GAPS.md` steps 1–5 and 7 on
 `agent/coverage-gaps` (step 6 `scenarios/runner.py` tests deferred to
 the scenarios execution plan, which owns the runner wiring). Baseline
-1414 passed / 1 skipped / 20 deselected → **1487 passed, 1 skipped,
+1414 passed / 1 skipped / 20 deselected → **1488 passed, 1 skipped,
 20 deselected**; metric movement (offline default suite, Python 3.14):
 
 | Metric | 2026-12-15 baseline | 2026-12-18 after batches |
@@ -549,7 +549,8 @@ the scenarios execution plan, which owns the runner wiring). Baseline
 | Combined | 89.34% | 94.76% |
 
 Deleted dead `pyworldx/core/state.py` (28 statements, 9 functions) per
-the scenarios step-1 decision, and added tests for the six re-export
+the scenarios step-1 deletion decision (gate on main; finalized audit
+appendix on `agent/next-batch`), and added tests for the six re-export
 shims, `Quantity` error branches, integrator/Euler edge steps,
 `RunContext`/Protocol stubs (docstring-only stubs remove unreachable
 coverage arcs), validation sector/regression harnesses,

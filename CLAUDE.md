@@ -148,7 +148,7 @@ Development patterns and standards are documented in `guides/` — covering agen
 ### Testing & Quality
 
 - **TDD is mandatory** — Write tests first, watch them fail, then implement
-- **Coverage ratchet required** — Measured floors in `.coverage-thresholds.json` (lines/statements 90%, branches 78%, functions 85%, combined 88% enforced in CI via `scripts/check_coverage.py`) are a blocking gate before PR creation and task completion. Touched modules should be at 100% where feasible. (The former flat-100% claim was never measured; see `docs/plans/PLAN_FIX_TESTS.md` §13.)
+- **Coverage ratchet required** — Measured floors in `.coverage-thresholds.json` (lines/statements 95%, branches 88%, functions 90%, combined 93% enforced in CI via `scripts/check_coverage.py`) are a blocking gate before PR creation and task completion. Touched modules should be at 100% where feasible. (The former flat-100% claim was never measured; see `docs/plans/PLAN_FIX_TESTS.md` §13 and the 2026-12-18 coverage-gap batches in `docs/plans/PLAN_COVERAGE_GAPS.md`.)
 - **Coverage source of truth** — `.coverage-thresholds.json` defines thresholds. Update it if your spec requires different values, recording the measurement. The orchestrator reads it during validation — this is a BLOCKING gate.
 
 ### Workflow Enforcement (MANDATORY)

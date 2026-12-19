@@ -202,6 +202,27 @@ class TestDecomposeUncertainty:
             "initial_condition": 0.0,
         }
 
+    def test_multi_type_fractions_normalized_to_sum_one(self) -> None:
+        results = [
+            self._member(X=[1.0, 1.0]),
+            self._member(X=[3.0, 3.0]),
+            self._member(X=[5.0, 5.0]),
+            self._member(X=[7.0, 7.0]),
+        ]
+        labels = [
+            {"p": UncertaintyType.PARAMETER},
+            {"p": UncertaintyType.PARAMETER},
+            {"s": UncertaintyType.SCENARIO},
+            {"s": UncertaintyType.SCENARIO},
+        ]
+        decomp = decompose_uncertainty(results, labels, variables=["X"])
+        # Within-group variance (1.0 each) is only 40% of the total
+        # variance (5.0 over values 1,3,5,7); normalization must rescale
+        # both attributed types from 0.2 to 0.5 (sum 1.0).
+        assert decomp["X"]["parameter"] == pytest.approx(0.5)
+        assert decomp["X"]["scenario"] == pytest.approx(0.5)
+        assert sum(decomp["X"].values()) == pytest.approx(1.0)
+
 
 class TestFormatDecompositionReport:
     def test_formats_sorted_percentages_and_bars(self) -> None:
