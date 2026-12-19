@@ -1,11 +1,15 @@
 # Plan: make v2 scenarios executable (engine stock events, anchored ramps, registrar interaction)
 
-**Status: STEP 1 AUDIT COMPLETE 2026-12-18 (appendix below); no engine
-or scenario code changed. Awaiting approval for steps 2–3 against the
-recorded decisions. Original draft REWORKED after independent plan
-review (2026-12-15) with probe-verified evidence that the original
-assumptions were wrong. Core-engine change — highest review bar; do
-after the data-pipeline plans.**
+**Status: STEPS 2–3 COMPLETE 2026-12-19 (commit `244ab25` on
+`agent/scenarios-v2-steps23`). Stock events, anchored ramps, and
+registrar interaction implemented per step-1 audit decisions. Full
+suite 1524 passed, 1 skipped, 20 deselected. Branch ready for owner
+review and merge.**
+
+Original draft REWORKED after independent plan review (2026-12-15)
+with probe-verified evidence that the original assumptions were wrong.
+Core-engine change — highest review bar; do after the data-pipeline
+plans.
 
 ## Problem (verified, probe-reproduced)
 
@@ -388,3 +392,94 @@ both `all_stocks[target]` and `shared[target]` and logs
   tests, registrar interaction) — note the plan's earlier reference to
   RAMP tests there was a typo; pure RAMP test lives in
   `tests/unit/test_scenarios.py` and stays valid.
+
+---
+
+## Appendix — Step 2–3 implementation record (2026-12-19)
+
+Commit `244ab25` on `agent/scenarios-v2-steps23`. All step-1 audit
+decisions implemented as recorded. Full suite: 1524 passed, 1 skipped,
+20 deselected (baseline 1488 + 36 new). Pre-existing mypy errors in
+`engine.py` unchanged (3 errors, none in new code).
+
+### What was implemented
+
+**Event model (`scenario.py`):**
+- `target_kind: Literal["parameter", "stock"] = "parameter"` appended
+  after `description` (positional compatibility preserved).
+- `__post_init__` validates stock events: STEP/PULSE only, `t_end=None`,
+  `0.0 <= magnitude <= 1.0`.
+- `PolicyEvent.apply()` raises `ValueError` if called on a stock event.
+- `Scenario.apply_policies()` skips stock events (parameter-path only).
+
+**Anchored parameter applier (`runner.py`):**
+- `build_policy_applier` captures per-event baselines on the first
+  policy-slot call (engine `t_start`), before registrar resolution.
+- STEP/PULSE/RAMP evaluated as `baseline + shape_offset(t)` — no
+  compounding on the current shared value.
+- Multiple events on the same target sum their offsets.
+- Returned callable exposes `policy_targets: frozenset[str]` attribute.
+
+**Stock applier (`runner.py`):**
+- `build_stock_applier` identifies events by index in
+  `scenario.policy_events`.
+- Crossing rule: `prev_t < event.t_start <= t`; once-per-event by index.
+- Mutates `all_stocks` in place; returns `{target, t, before, after}`
+  records and the updated applied-index set.
+- Unknown stock name raises `KeyError` (loud failure, not silent skip).
+
+**Engine (`engine.py`):**
+- `StockApplier` type alias and `stock_applier` constructor parameter.
+- Seeds neutral `Quantity(1.0, "dimensionless")` for policy targets
+  starting with `supply_multiplier_`.
+- Stock hook at slot 0a' (after parameter policy, before exogenous).
+- `manifest.stock_events.extend(records)` for provenance.
+- Passes `policy_targets` to `CentralRegistrar.resolve()`.
+
+**CentralRegistrar (`central_registrar.py`):**
+- `resolve()` accepts `policy_targets: Collection[str] = ()`.
+- For keys in `policy_targets`, the shared value (set by the policy slot)
+  is treated as a multiplicative factor layered on the physical
+  allocation. Factor may exceed 1.0 (sustainable scale-up intent).
+- `_policy_factor()` static helper; keys not in `policy_targets` return
+  1.0 (backward compatible).
+
+**Manifest (`manifest.py`):**
+- `stock_events: list[dict[str, Any]] = field(default_factory=list)`
+  field; included in `to_dict()` as `"stock_events"`.
+
+**Scenarios (`v2_scenarios.py`):**
+- Carrington: stock event `target="IC"`, `target_kind="stock"`,
+  `shape=STEP`, `t_start=float(destruction_year - 1900)`,
+  `magnitude=ic_destruction_fraction`, `t_end=None`. Two energy-disruption
+  STEP events remain parameter-kind.
+- Energiewende/AbsoluteDecoupling: docstrings updated to reflect
+  implemented behavior (anchored ramps, registrar layering).
+
+**Runner (`runner.py`):**
+- `_run_single_scenario` wires both `build_policy_applier` and
+  `build_stock_applier`.
+
+**Tests:**
+- `tests/integration/test_v2_scenarios.py`: stock timing (exact indices,
+  fractional starts, unknown stocks, multiple events), Carrington IC
+  destruction + provenance, Energiewende anchored ramps + registrar
+  layering, AbsoluteDecoupling anchored multipliers.
+- `tests/unit/test_policy_exogenous.py`: anchored STEP/PULSE/RAMP
+  no-compounding, baseline capture, multiple events sum offsets,
+  PolicyEvent stock validation, CentralRegistrar policy factor
+  multiplication + backward compatibility.
+
+### Step-1 audit decisions honored
+
+All seven audit decisions (provenance, engine hook, once-only semantics,
+anchoring, registrar interaction, SimState deletion, event model) were
+implemented exactly as recorded. The `SimState` deletion was already
+done in the coverage-gaps branch (`729da6e`); the stale docstring in
+`core/__init__.py` was fixed in the coverage review follow-up (`38ef4aa`).
+
+### Deferred
+
+- Step 6 (`scenarios/runner.py` coverage tests) remains deferred to a
+  future coverage batch; the runner wiring is now exercised by the new
+  integration tests.
