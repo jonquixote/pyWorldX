@@ -1,10 +1,11 @@
 # Plan: make v2 scenarios executable (engine stock events, anchored ramps, registrar interaction)
 
-**Status: PLAN ONLY — awaiting approval. REWORKED after independent
-plan review (2026-12-15) with probe-verified evidence that the original
+**Status: STEP 1 AUDIT COMPLETE 2026-12-18 (appendix below); no engine
+or scenario code changed. Awaiting approval for steps 2–3 against the
+recorded decisions. Original draft REWORKED after independent plan
+review (2026-12-15) with probe-verified evidence that the original
 assumptions were wrong. Core-engine change — highest review bar; do
-after the data-pipeline plans. Step 1 is a no-code audit whose outputs
-decide the design; steps 2+ are sketched against that audit.**
+after the data-pipeline plans.**
 
 ## Problem (verified, probe-reproduced)
 
@@ -142,3 +143,248 @@ Dynamic baseline for comparisons: same run with `policy_applier=None`
   reviewed as intentional-change vs regression, not blanket-updated.
 - Stock-event timing (pre/post-step) interacts with recording indices
   and the balance audit — pinned by the step-2 tests, not by intuition.
+
+---
+
+## Appendix — Step 1 audit record (2026-12-18, probe-verified)
+
+No code changed. All probes ran against `main` @ `270c671` with the
+project Python 3.14 venv; scenario runs used the Phase-1 sector list
+(Population, Capital, Agriculture, Resources, Pollution, energy
+fossil/sustainable/technology) with `master_dt=1.0` and `t_start=0.0`.
+Time is relative to 1900 (`Carrington 2030 → t=130`, `Energiewende
+2020–2060 → t=120–160`).
+
+### Audit corrections to the draft plan
+
+- Existing pure `PolicyEvent.apply` RAMP test is in
+  `tests/unit/test_scenarios.py:30-36` (not `test_policy_exogenous.py`);
+  `test_policy_exogenous.py` only has a `build_policy_applier` CUSTOM
+  test. There is **no** existing engine-level RAMP value test; the v2
+  integration tests only assert "no crash / no NaN". Any value tests
+  added in step 2 are new pinning tests.
+- **Not only RAMP compounds.** Probe (stub sector whose `aux_var` is
+  written back unchanged, target seeded at 0.0): STEP `t_start=1,
+  t_end=3, magnitude=10` gave `[0, 0, 10, 20, 30, 30, 30]` (accumulates
+  while active, then sticks at 30 after expiry); PULSE identical; RAMP
+  `t_start=0, t_end=3, rate=1` gave `[0, 0, 1, 3, 6, 9, 12]` (quadratic
+  and keeps growing after `t_end`). The anchoring fix must cover
+  STEP/PULSE/RAMP (all shapes that transform a baseline), not RAMP
+  alone.
+- `stocks_before` is snapshotted at `engine.py:212` **after** the
+  policy slot, and stock events would be applied in that slot; the
+  first trajectory row reflecting a stock event at step `t` is the
+  post-step row at `t + master_dt` (verified with a STEP event at
+  `t=2`: first changed row is index 3, time 3). Because RK4 integrates
+  during that step, the row at `t_event + dt` includes one step of
+  post-destruction flows, so an exact "half the previous value"
+  assertion needs a zero-flow stub stock; the Carrington sector test
+  must allow the integration increment.
+
+### 1. Provenance design — manifest, not `result.scenario_metadata`
+
+Probe/inspection: `RunManifest` (`observability/manifest.py`) has no
+policy/stock field; `to_dict()` omits any event data; `build_manifest`
+is called as `build_manifest(self.sectors)` (`engine.py:122`);
+`scenario_name`/`scenario_hash` are never populated by the engine or
+runner; `RunResult.scenario_metadata` has zero readers/writers in
+`pyworldx/` and `tests/`; `ScenarioRunResult` records only name,
+overrides, tags (`runner.py:20-26`).
+
+**Decision:** the engine keeps the stock-event log and writes it to a
+new `RunManifest.stock_events: list[dict[str, Any]] = []` field,
+included in `to_dict()` as `"stock_events"`. Each applied event appends
+exactly `{"target": str, "t": float, "before": float, "after": float}`,
+where `t` is the engine policy-slot step time (equals `event.t_start`
+for aligned events such as Carrington). `RunResult.provenance` is the
+manifest dict, so the red test asserts
+`result.provenance["stock_events"] == [{"target": ..., "t": ...,
+"before": ..., "after": ...}]`. Rejected: runner post-attaching to
+`result.scenario_metadata` (second provenance channel, manifest would
+still claim full reproducibility). `scenario_name`/`scenario_hash`
+population is noted as a separate identity gap; if filled later it
+should flow into `build_manifest`, not into `scenario_metadata`.
+
+### 2. Engine hook — separate stock applier; parameter applier invariant stays
+
+Probes/reading: parameter `policy_applier` output is filtered by
+`engine.py:194-196` (`if k in shared and k not in all_stocks`), so
+setting `values["IC"]=1.0` does not change `IC`
+(`[2.1e11, 2.18e11, 2.25e11]`); unknown keys are silently dropped (not
+in `shared`). `TestPolicyNotAppliedToStocks` pins this.
+
+**Decision:** add a separate `stock_applier` Engine constructor arg
+alongside `policy_applier`; `build_policy_applier` keeps its current
+signature/behavior for parameter/shared events and a new
+`build_stock_applier` (runner wiring in `_run_single_scenario`) builds
+the stock hook. The stock hook receives `all_stocks` and `shared` (or
+returns new Quantity values that the engine writes to both — stocks are
+mirrored in `shared` at `engine.py:151-153`, so both views must be
+updated), acts **only** on events with `target_kind="stock"`, and fails
+loudly with `KeyError` naming the missing stock when a target is not in
+`all_stocks` (no silent skip). The parameter applier remains blocked
+from stocks (existing invariant test unchanged). Applied event indices
+are engine-owned per `run()`.
+
+### 3. Once-only semantics — by index, engine-owned, crossing rule
+
+Probe: `PolicyEvent` is a non-frozen dataclass (hash raises
+`TypeError: unhashable type: 'PolicyEvent'`) and has no `id` field.
+**Decision:** identify events by their index in `scenario.policy_events`
+(including across parameter/stock interleaving). Engine `run()`
+initializes `applied_stock_event_indices: set[int] = set()`; the stock
+applier returns applied `event_index` plus mutation records and the
+engine adds the indices to the set (a per-run set, so running the same
+Engine twice reruns events and direct Engine tests need no runner
+closure state). Eligibility uses `prev_t < event.t_start <= t` with
+`prev_t = t - master_dt` at the top of each master step (for the first
+step `prev_t = t_start_engine - master_dt`); with the applied-index set
+as an idempotence guard. An event at `t_start=2.0`, `dt=1` applies in
+slot `t=2.0` before integration and first appears in the recorded row
+at index 3 (`t=3.0 = t_event + master_dt`). Fractional `t_start=2.5`
+first satisfies crossing at slot `t=3.0` and first appears at row
+`t=4.0`. Events with `t_start >= t_end` never cross within the run and
+are never applied (same effective boundary as today's parameter slot).
+
+### 4. Anchoring — stateful applier captures baselines before mutation
+
+Probe (stub target seeded 0.0): RAMP `t_start=1, t_end=5, rate=-0.1`
+gave `[0, 0, -0.1, -0.3, -0.6, -1.0]` through `t=5`, and with
+`t_end=3` kept subtracting `-0.2` every step after expiry
+(`[0, 0, -0.1, -0.3, -0.5, -0.7]`). STEP/PULSE probe in corrections
+above. Cause: applier input is the already-mutated shared value.
+
+**Decision:** evaluate each event against its captured baseline rather
+than the incoming current value: `baseline + shape_offset(t)` (STEP
+`mag` while active/0 after `t_end`; RAMP `rate * min(elapsed,
+t_end - t_start)`; PULSE same as STEP; CUSTOM receives the captured
+baseline). Capture baseline per event **on the first policy-slot call
+of a run (`t = t_start` engine time), before the first registrar
+resolution**, not on the event's first eligible step — important for
+`Energiewende` (`t_start=120`) with `CentralRegistrar` active: the
+registrar has overwritten `supply_multiplier_*` many times before
+`t=120`, so first-eligible capture would record ~0.59 instead of the
+seeded 1.0 (probe below shows registrar writes `[0.0, 0.0002, 0.0178,
+0.1805, 0.5928]`). Baselines are per-run state in the applier produced
+by `build_policy_applier` (fresh applier per `_run_single_scenario`
+run). `Scenario.apply_policies`/`PolicyEvent.apply(baseline, t)` remain
+the pure transformation used by existing unit tests; the v2
+integration helper should switch from passing `scenario.apply_policies`
+directly to `build_policy_applier(scenario)` (plus stock applier) so
+direct-engine tests exercise the anchored applier. After `t_end`, STEP/
+PULSE reset to baseline; RAMP holds its final offset; nothing stays
+mutated after expiry.
+
+### 5. Registrar interaction — per-target decision tree
+
+Scenario targets (probe `build_v2_scenario`):
+
+| target | events (defaults) | seeded in shared? | who writes/resets? | decision |
+|---|---|---|---|---|
+| `supply_multiplier_fossil` | Energiewende RAMP `t=120→160, rate=-0.0225` (1.0→0.1); absolute_decoupling RAMP `0→200, -0.005` (1.0→0.0); Carrington STEP `t=130→135, -0.7` (1.0→0.3 for 5y) | no — not in any `declares_writes` (`EnergyFossilSector.declares_writes()` = `fossil_capital, fossil_output, fossil_eroi, energy_demand_fossil, fossil_sector_investment`); only `shared` key appears at 1b when `CentralRegistrar` is enabled, because demand key `energy_demand_fossil` maps to suffix `fossil` | without registrar: nobody; with registrar: `CentralRegistrar.resolve()` writes allocation/1.0 every step at 1b (observed values `0.0, 0.0002, 0.0178, 0.1805, 0.5928` under ceiling breach) | seed default `Quantity(1.0)`; anchor RAMP/STEP; **registrar respects active policy as a multiplicative factor** (allocation × policy factor); fix anchoring |
+| `supply_multiplier_sustainable` | Energiewende RAMP `t=120→160, rate=0.05` (1.0→3.0); absolute_decoupling RAMP `0→200, 0.01` (1.0→3.0) | same: absent; appears via `energy_demand_sustainable` → suffix `sustainable` when registrar enabled | only registrar writes at 1b (observed same allocation values) | seed 1.0; anchor; registrar multiplies allocation by policy factor (factor may exceed 1.0 — a cap at 1.0 would defeat the 3× scale-up intent); no policy-after-registrar |
+| `supply_multiplier_technology` | Carrington STEP `t=130→135, -0.8` (1.0→0.2 for 5y) | same: absent; appears via `energy_demand_technology` → suffix `technology` when registrar enabled | only registrar writes at 1b | seed 1.0; anchor STEP; registrar multiplies allocation by policy factor |
+
+Evidence that these targets are complete no-ops today: with
+`CentralRegistrar` disabled, unique observed multipliers were `[]` for
+all three targets (`inputs.get(..., 1.0)` always default) and
+Energiewende/absolute_decoupling/Carrington trajectories were
+bit-identical to a no-policy run. With `CentralRegistrar(enabled=True)`,
+policy-applied runs were still bit-identical to no-policy runs on every
+trajectory (`differing trajectories: 0` for Energiewende and
+absolute_decoupling; Carrington `IC` identical too) because the 1b
+resolve overwrites the 0a policy value before step-3 compute.
+
+**Rejected options:** (a) *fix anchoring only* — leaves keys absent
+without registrar and overwritten with registrar, so scenarios remain
+no-ops; (b) *move policy application after registrar resolution* —
+would discard the ceiling allocation (can't multiply), would put
+sub-stepped sectors' policy visibility out of order (0a currently
+precedes 1a), and would still need a separate baseline for factors >1;
+(c) *seed defaults alone* — fixes only the no-registrar path. Keeping
+the registrar's resolve as the physical supply allocation and layering
+an anchored policy factor multiplicatively preserves ceiling behavior
+and both reduction (`fossil`, `technology`) and scale-up (`sustainable`)
+intents. Registrar reads only demand keys it discovers
+(`energy_demand_*`); matching seeding must use the shared-key namespace
+`supply_multiplier_<suffix>`, not `sector.name` (`energy_fossil` ≠
+`fossil`). `CentralRegistrar(enabled=False)` returns before writing,
+so with seeded defaults the policy path works unchanged there.
+
+**Namespace boundaries (do not conflate):** calibration/preset values
+(in `presets.py` and `Scenario.parameter_overrides` delivered via the
+`sector_factory` callable), constructor attrs mutated in place by
+`apply_parameter_overrides` (currently `setattr` silently skips unknown
+sector/attr, pinned by coverage tests), and shared auxiliaries written
+by sectors/registrar/policy events are three separate namespaces.
+`supply_multiplier_*` belong to the third: no sector constructor has
+such an attribute; never route them through `apply_parameter_overrides`.
+Related probe (not an Energiewende target, recorded for ordering):
+`pollution_control_push` targets `pollution_index`, which *is* a
+declared write recomputed by `PollutionSector` in step 3; at 0a the STEP
+changes shared transiently, sub-stepped sectors see it for that step
+(`P1`/`POP` diverge at row 51), then the pollution sector overwrites
+the boundary value (recorded `pollution_index` matches to ~1e-12 until
+propagation). Leaving that pre-existing behavior untouched is outside
+this plan's stock/multiplier scope.
+
+### 6. SimState — delete; balance audit stays integration-only + manifest log
+
+Probe: `SimState` has zero imports/references outside
+`pyworldx/core/state.py` (grep over `pyworldx/`, `tests/`,
+`data_pipeline/`) and 0% coverage; engine state is `all_stocks` +
+`shared` dicts mutated in place, so adopting `SimState` would create a
+third representation. **Decision:** delete `pyworldx/core/state.py`
+(and its stale docstring claim) in step 3; no adopting wrapper.
+Balance audit: keep `stocks_before` snapshot **after** the policy/
+stock-exogenous slots (current `engine.py:212`), so the auditor
+measures only integration-step conservation and never reports a
+policy stock destruction as an unexplained residual; provenance is the
+`RunManifest.stock_events` log from item 1, not a fabricated flow in
+`BalanceAuditor`. Note `CapitalSector.metadata()["conservation_groups"]
+== []` (audited groups today are population/resource/GHG etc.), so IC
+destruction is outside current balance groups anyway; this decision
+keeps future stock events on audited stocks safe. If external-flow
+auditing is ever wanted it should be a separate design, not inferred
+from integration residuals.
+
+### 7. Event model — `target_kind` appended, reuse `magnitude` as fraction
+
+Probe: `PolicyEvent` fields are `target, shape, t_start, t_end,
+magnitude, rate, custom_fn, description`; existing constructions pass
+only two positional args (`PolicyEvent("x", PolicyShape.STEP,
+t_start=..., magnitude=...)`, e.g. `tests/unit/test_config.py:68`,
+`test_policy_exogenous.py:160`, `test_scenarios.py:16`). **Decision:**
+append `target_kind: Literal["parameter", "stock"] = "parameter"` after
+`description` (positional compatibility preserved; default keeps all
+existing events parameter-path). Reuse `magnitude` as the destruction
+fraction for stock events (no new `fraction` field); validate for
+`target_kind="stock"` that `shape` is `STEP` or `PULSE`, `t_end is
+None`, and `0.0 <= magnitude <= 1.0`, raising `ValueError` otherwise
+(no stock RAMP/CUSTOM semantics until needed). Semantics at crossing:
+`after = before * (1.0 - magnitude)` applied once; `PolicyEvent.apply`
+is the parameter-path transform and must not be used for stock events
+(parameter applier filters by `target_kind == "parameter"`). Carrington
+will add a stock event `target="IC"`, `target_kind="stock"`,
+`shape=STEP`, `t_start=float(destruction_year - 1900)`,
+`magnitude=ic_destruction_fraction`, `t_end=None`, keeping its two
+energy-disruption STEP events as parameter-kind shared-auxiliary
+events. Stock mutation writes the same `Quantity(after, unit)` into
+both `all_stocks[target]` and `shared[target]` and logs
+`{target, t, before, after}`.
+
+### Files touched addendum
+
+- `pyworldx/core/state.py` — delete (item 6)
+- `pyworldx/scenarios/scenario.py` — `target_kind`, stock validation,
+  anchored `build_policy_applier`/new `build_stock_applier` (runner.py
+  currently owns `build_policy_applier`; it moves or is re-exported)
+- `pyworldx/observability/manifest.py` — `stock_events` field +
+  `to_dict()`
+- Tests: `tests/integration/test_v2_scenarios.py` (use
+  `build_policy_applier`/stock applier; exact timing with zero-flow
+  stub; IC discontinuity/integration increment), `tests/unit/
+  test_policy_exogenous.py` (new anchored STEP/PULSE/RAMP engine value
+  tests, registrar interaction) — note the plan's earlier reference to
+  RAMP tests there was a typo; pure RAMP test lives in
+  `tests/unit/test_scenarios.py` and stays valid.
