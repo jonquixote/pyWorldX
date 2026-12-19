@@ -104,7 +104,27 @@ def transform_aggregate_world(
             # Check if world aggregate row exists
             world_mask = df[country_col] == world_code
             if world_mask.any():
-                return df[world_mask].copy()
+                if year_col not in df.columns or value_col not in df.columns:
+                    return df[world_mask].copy()
+                # Per-year: years WITH a world row keep it; years without
+                # are summed from countries (mixed-vintage fallback).
+                world_years = set(df.loc[world_mask, year_col])
+                rest = df[~df[year_col].isin(world_years)]
+                if rest.empty:
+                    return df[world_mask].copy()
+                summed = cast(
+                    pd.DataFrame,
+                    rest.groupby(year_col, as_index=False)[value_col].sum(),
+                )
+                summed[country_col] = world_name
+                for col in df.columns:
+                    if col not in summed.columns and col not in [year_col, country_col]:
+                        summed[col] = rest[col].iloc[0] if len(rest) > 0 else None
+                col_order = [c for c in df.columns if c in summed.columns]
+                summed = summed[col_order]
+                return pd.concat(
+                    [df[world_mask].copy(), summed], ignore_index=True
+                )
             
             # No world row — sum all countries by year. Cast only:
             # pandas-stubs type groupby-sum as Series despite as_index=False.

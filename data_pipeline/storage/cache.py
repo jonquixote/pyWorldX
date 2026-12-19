@@ -23,19 +23,33 @@ _QUERY_SECRET_RE = re.compile(
     r"((?<![A-Za-z0-9_-])(?:api[-_]?key|subscription[-_]?key|key)=)[^&\s#;]*",
     re.IGNORECASE,
 )
+_HEADER_SECRET_RE = re.compile(
+    r"((?:api[-_]?key|subscription[-_]?key|x-api-key)\s*:\s*)[^\s,;]+",
+    re.IGNORECASE,
+)
+_AUTH_HEADER_RE = re.compile(
+    r"((?:authorization)\s*:\s*(?:[A-Za-z][\w-]*\s+)?)[^\s,;]+",
+    re.IGNORECASE,
+)
 
 
 def scrub_secrets(text: str) -> str:
-    """Strip URL userinfo and query credentials from free text.
+    """Strip URL userinfo and credentials from free text.
 
-    Removes ``scheme://user:pass@`` userinfo and redacts query
-    parameters named ``api_key``, ``subscription-key`` or ``key``
-    (``api_key=REDACTED``). ``requests`` exception messages embed
-    the raw URL, so scrubbing must apply to exception text before
-    it is logged into a ``FetchResult``/``fetch_log``.
+    Removes ``scheme://user:pass@`` userinfo, redacts query
+    parameters named ``api_key``/``subscription-key``/``key`` (and
+    ``api-key`` variants), and redacts header-shaped credentials
+    (``Api-Key: …``, ``Authorization: Bearer/Basic …``).
+    ``requests`` exception messages embed the raw URL, so scrubbing
+    must apply to exception text before it is logged into a
+    ``FetchResult``/``fetch_log``. Note: ordinary prose containing
+    e.g. ``authorization:`` can be over-redacted (fail-safe direction
+    for a log scrubber).
     """
     scrubbed = _USERINFO_RE.sub("://", text)
-    return _QUERY_SECRET_RE.sub(r"\1REDACTED", scrubbed)
+    scrubbed = _QUERY_SECRET_RE.sub(r"\1REDACTED", scrubbed)
+    scrubbed = _HEADER_SECRET_RE.sub(r"\1REDACTED", scrubbed)
+    return _AUTH_HEADER_RE.sub(r"\1REDACTED", scrubbed)
 
 
 

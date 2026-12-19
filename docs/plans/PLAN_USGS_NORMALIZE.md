@@ -1,6 +1,7 @@
 # Plan: USGS normalization (fix proxy, then standard long form; ScienceBase phase 2)
 
-**Status: PLAN ONLY — awaiting approval. Revised after independent plan
+**Status: PHASE 1 IMPLEMENTED on `agent/usgs-normalize` (see appendix);
+phase 2 (ScienceBase) not started. Revised after independent plan
 review (2026-12-15). Priority: after IMF WEO normalization, and after
 the retry helper in `PLAN_EXTERNAL_FRAGILITY.md` (new fetch consumers
 should inherit it). Supersedes the STATUS lines it corrects.**
@@ -117,3 +118,97 @@ index requires stacking vintages (~5 years each, different schemas).
   half-day download check.
 - Longest-prefix registry dispatch fragility is repo-wide; fixing the
   dispatcher itself is out of scope here (noted as risk).
+
+## Appendix — Phase 1 implementation record (2026-12-15)
+
+Implemented on `agent/usgs-normalize` (base `d8e66b7`), Phase 2 untouched.
+
+**Decisions**
+
+- **Country semantics: ISO.** The GCP connector emits both `country`
+  (name) and `country_code` (ISO) (`gcp.py:124-126`). The USGS proxy
+  now drops the name column when `country_code` exists (renaming
+  `country` created a duplicate `country_code` and the parquet write
+  failed, swallowed by `except Exception: pass`); the name->code
+  rename remains only as a fallback when no ISO column is present.
+  Alignment evidence: `usgs_nonrenewable_proxy` previously used name
+  semantics (`world_value`/`world_country_code="World"`) and left
+  `country_col` unset, so `aggregate_world` (which reads
+  `mapping.country_col`) was a no-op and no country code reached the
+  aligned output. Changed to `world_value`/`world_country_code="WLD"`
+  plus `country_col="country_code"`; `world_area_name="World"` is kept
+  as the summed-fallback label per the `aggregate_world` contract
+  (same pattern as the OECD entry). The `usgs_mcs` mapping has
+  `country_filter=None` and needed no change.
+- **Metadata contract: empty-with-schema** (matching the Nebel-plan
+  decision). `normalize_usgs` branches on shape: no `value` column
+  (the connector's 1-row url/file_size/year/fetched_at frame) ->
+  empty frame with columns `[country_code, year, value, unit,
+  source_id, source_variable]`; the chain gate lands at `[]`.
+  Value-bearing (proxy) input -> that standard long form, year/value
+  coerced, nulls in year/value dropped, ISO `country_code` preferred
+  over `country`, missing unit/provenance defaulted to
+  `resource_units` / `usgs_nonrenewable_proxy` /
+  `nonrenewable_resource_proxy` (present values preserved).
+- **Registry shadowing resolved by merge:** proxy handling lives in
+  `normalize_usgs` (shape branch); the separate
+  `usgs_nonrenewable_proxy` registration and function are deleted.
+  Repo grep found no other callers/tests referencing them; the
+  registry-list test only asserts `"usgs_"`.
+- **`fetched_at` -> `year` fallback preserved:** it runs before the
+  shape branch, so value rows without `year` derive it from
+  `fetched_at`, and the fetched_at-only fixture still shows a `year`
+  column (in the empty output schema) — `test_extracts_year_from_fetched_at`
+  passes unchanged. The old `test_passes_through_metadata` expectation
+  (1 metadata row passed through) is superseded by
+  `test_metadata_only_returns_empty_with_schema`: a metadata row is
+  not an observation.
+- **Proxy failures logged, not swallowed:** the blanket
+  `except Exception: pass` became `record_fetch(...,
+  "usgs_nonrenewable_proxy", "error", ...)` (safe on fresh DBs via
+  `_connect` ensure-init) while the main MCS fetch stays successful.
+  The proxy frame `source_id` stamp now matches the written file
+  (`usgs_nonrenewable_proxy`, was `usgs_mcs`).
+
+**Tests / counts** (default suite, deselected=20 throughout)
+
+- Baseline at `d8e66b7`: 1387 passed, 1 skipped.
+- Red first (14 new tests in `test_normalize.py` dispatching through
+  `normalize_source` for both source ids, plus the superseded legacy
+  test): 12 failed / 2 passed (the `fetched_at` value-row and
+  metadata-chain guards), legacy test 1 failed / 1 passed.
+- After connector fix: 1390 passed, 11 failed. After normalizer
+  merge: 1399 passed, 2 failed. After alignment fix: **1401 passed,
+  1 skipped** (= 1387 baseline + 14 new). Ruff `E/F/I` clean on all
+  touched files; offline fakes patch
+  `data_pipeline.storage.cache.fetch_with_cache` (lazy-import target).
+
+**Files:** `data_pipeline/connectors/usgs.py`,
+`data_pipeline/transforms/normalize.py`, `data_pipeline/alignment/map.py`,
+`data_pipeline/tests/test_normalize.py`,
+`data_pipeline/tests/test_remaining_connectors.py` (one superseded test),
+this plan.
+
+**Unresolved (out of Phase 1 scope):** ScienceBase Phase 2;
+`usgs_mcs` still yields no aligned output by design (metadata only);
+`compute_*`↔`world_production.csv` contract unchanged (no producer
+until Phase 2); repo-wide longest-prefix dispatcher fragility.
+
+**Round-4 corrections:** summed-fallback rows are labeled `WLD`
+(the `world_name` kwarg; verified live GCB has no World row);
+`world_area_name` on this mapping is also `"WLD"` so direct
+`transform_aggregate_world` calls without kwargs agree. Proxy
+failure logging is best-effort (warning, never masks the main
+fetch). Normalizer drops null-`country_code` rows and fills
+partially-null ISO codes from country names; invalid
+`fetched_at` rows drop via coercion.
+
+**Post-implementation review corrections:** real GCB flat file has
+**no World aggregate row** (verified live 2026-12-15 via the GCP
+connector: 23,863 country rows, no World row), so the alignment
+fallback sums countries — its label is now pinned to `"WLD"` via
+the `world_name` TransformSpec kwarg (was `"World"`), with a
+no-WLD chain test. Proxy failure logging is best-effort (a logging
+failure no longer masks/escapes proxy errors), null-`country_code`
+proxy rows are dropped by the normalizer, and invalid `fetched_at`
+value rows are dropped via coercion (tested).
