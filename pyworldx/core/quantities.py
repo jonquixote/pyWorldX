@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Union
 
 
 class UnitMismatchError(Exception):
@@ -109,7 +108,7 @@ class Quantity:
         if isinstance(other, Quantity):
             return Quantity(
                 self.magnitude * other.magnitude,
-                _result_unit_mul(self.unit, self.unit if False else other.unit),
+                _result_unit_mul(self.unit, other.unit),
             )
         if isinstance(other, (int, float)):
             return Quantity(self.magnitude * other, self.unit)
@@ -135,7 +134,7 @@ class Quantity:
             return Quantity(other / self.magnitude, _result_unit_div(DIMENSIONLESS, self.unit))
         return NotImplemented
 
-    def __pow__(self, exponent: Union[int, float]) -> Quantity:
+    def __pow__(self, exponent: float) -> Quantity:
         if isinstance(exponent, (int, float)):
             # Unit of X^n is just a string annotation for now
             if self.unit == DIMENSIONLESS:
