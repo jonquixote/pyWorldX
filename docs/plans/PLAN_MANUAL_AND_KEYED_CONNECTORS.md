@@ -60,32 +60,77 @@ raw-only output is a dead end unless scope includes them.
   human should populate. Existing offline test asserts `"manually"`
   in the message — keep or update deliberately.
 
-## 3. Berkeley Earth — REWRITTEN: servers moved to GCS; parser fix needed
+## 3. Berkeley Earth — IMPLEMENTED on `agent/berkeley-gcs` (2026-12-18)
 
-Verified by reviewer probes (2026-12-15): old endpoints
-(`berkeleyearth.org/auto/...`, `lbl.gov/auto/...`) 404, but the data
-page now links Google Cloud Storage, both 200 today:
+Verified by reviewer probes (2026-12-15) and implementation probes
+(2026-12-18): old endpoints (`berkeleyearth.org/auto/...`,
+`lbl.gov/auto/...`) 404, but the data page links Google Cloud Storage;
+both live 200 (HTTP/2, `text/plain; charset=utf-8`):
 
 - `https://storage.googleapis.com/berkeley-earth-temperature/Global/Complete_TAVG_complete.txt`
+  — 325,093 B, 3,300 data rows (1750-01..2024-12, every row 12 tokens),
+  one all-NaN monthly row (1752-09), 19 annual-NaN rows. Land-only.
 - `https://storage.googleapis.com/berkeley-earth-temperature/Global/Land_and_Ocean_complete.txt`
+  — 416,532 B, 4,200 data rows = two 175-year sections (1850-01..2024-12
+  each, every row 12 tokens, 0 monthly NaN), 22 annual-NaN rows:
+  section 1 "Sea Ice Temperature Inferred from Air Temperatures",
+  section 2 "…from Water Temperatures". Land+ocean.
 
-- **Spike decides product:** land-only `Complete_TAVG` (1750–, baseline
-  Jan 1951–Dec 1980) vs land+ocean (1850–) against the connector's
-  intended coverage. License (CC BY-NC 4.0 on the data page) recorded
-  in Risks.
-- **Parser fix is required, not optional:** the real file has 11
-  columns (`Year, Month, Anomaly, Unc., Annual Anomaly, Unc.,
-  Five-year…`) under `%` header lines; the current 5-column mapping
-  (`berkeley_earth.py:81-86`) emits the *annual* anomaly as `anomaly`
-  and drops early monthly rows as NaN. The existing offline fixture is
-  an invented 5-column shape — replace with a real-shaped 11-column
-  fixture (incl. NaN annual columns in early rows before agents run).
-- Auto-download via `fetch_with_cache` with local-file-first preserved;
-  failure → today's skipped-with-instructions (decide fetch-logging
-  for the auto-download failure path; today's skipped path records none).
-- Live network test asserting `skipped` with no local file must be
-  updated for auto-download (files-touched). Alignment/normalizer
-  scope decision same as Climate Watch (raw-only vs full entries).
+Decisions recorded:
+
+- **Product:** global land-and-ocean `Land_and_Ocean_complete.txt`
+  (1850-present) is the default: it is Berkeley Earth's headline product
+  and matches the global land+ocean `temperature.anomaly` coverage
+  already supplied by `nasa_giss` (1880-present), with a 30-year longer
+  record. `Complete_TAVG_complete.txt` (land-only, 1750-present) is not
+  the default; parse handles it too (no section marker →
+  `sea_ice_method` null).
+- **Parser (real schema):** each data row has **12** whitespace-separated
+  fields: `Year, Month` followed by five `(Anomaly, Unc.)` pairs —
+  monthly, annual, five-year, ten-year, twenty-year. The old 5-column
+  mapping wrongly consumed the *annual* column as monthly `anomaly` and
+  dropped early rows when NaN. New columns: `year`, `month`, `anomaly`,
+  `uncertainty`, `annual_anomaly`, `annual_uncertainty`,
+  `five_year_anomaly`, `five_year_uncertainty`, `ten_year_anomaly`,
+  `ten_year_uncertainty`, `twenty_year_anomaly`,
+  `twenty_year_uncertainty`, `sea_ice_method` (`air`/`water` from `%`
+  section headers), plus `source_id="berkeley_earth"`,
+  `source_variable="temperature_anomaly"`, `unit="degC_anomaly"`.
+  Whitespace-token parsing (not pandas whitespace CSV) rejects wrong
+  widths/invalid month/non-numeric tokens with line-numbered
+  `ValueError`; early rows keep NaN moving averages rather than being
+  dropped (monthly rows are complete in the land+ocean file). Metric
+  unit is Celsius anomalies vs Jan 1951-Dec 1980 mean, 95% CI.
+- **License:** data page states CC BY-NC 4.0 International (non-commercial
+  only, attribution to Berkeley Earth); recorded in connector docstring,
+  README and here.
+- **Fetch:** auto-download via `fetch_with_cache` (retries/scrub/cache
+  inherited) from `DATA_URL`; local-file-first preserved: explicit
+  `local_file` must exist (missing/non-regular → `skipped` naming the
+  path, no network fallthrough), otherwise
+  `raw_dir/berkeley_earth_land_and_ocean_complete.txt` is used if
+  present, otherwise GCS download. Auto-download failure returns
+  `skipped` with instructions (URL, default path, portal, NASA GISS
+  alternative; exception text scrubbed) and is recorded in `fetch_log`
+  with status `skipped` + error message + duration; local-missing paths
+  make no network attempt and record no fetch row. Real sha256 is
+  computed for local and downloaded content and recorded in
+  `source_versions`/`fetch_log`; parse failures log status `error`.
+- **Scope: raw-only** (same decision as Climate Watch): no normalizer or
+  alignment entry this pass. Reasons: raw grain is monthly with two
+  sea-ice sections and moving-average columns; aligning as-is would
+  collide with `nasa_giss` on `temperature.anomaly` (dedup is per
+  source+year) and the file's "Annual Anomaly" is a centered 12-month
+  moving average, not a calendar-year mean — a full path needs an
+  explicit annualization + multi-source priority policy.
+- **Tests touched:** replaced the invented 5-column offline fixture in
+  `data_pipeline/tests/test_connectors_offline.py` with real-shaped
+  12-column text (sections, NaN annual early rows, both sea-ice methods)
+  + auto-download, local-first, missing-file, failure-logging, malformed
+  and parser validation tests; updated live network test
+  `test_remaining_connectors_final.py` from skipped to live auto-download
+  success; `test_connectors.py` callable smoke unchanged; README manual
+  helper note updated. No dependencies changed.
 
 ## 4. NASA Earthdata — SPIKE that returns a decision (defer commitment)
 

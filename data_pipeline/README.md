@@ -126,7 +126,7 @@ Sources (37) → Connectors → Raw Parquet → Transforms (9) → Aligned Parqu
 |---|---|
 | UN Comtrade | Auth required for API |
 | Climate Watch | API DNS failure (covered by other sources) |
-| Berkeley Earth | Servers down (NASA GISS is alternative) |
+| Berkeley Earth | Auto-download from GCS (CC BY-NC 4.0; local file override) |
 
 ---
 

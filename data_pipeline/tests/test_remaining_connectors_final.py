@@ -52,8 +52,8 @@ class TestAllNormalizersRegistered:
 class TestManualConnectors:
     """Tests for manual download helper connectors."""
     
-    def test_berkeley_earth_skipped(self):
-        """Berkeley Earth should return skipped status."""
+    def test_berkeley_earth_auto_download(self):
+        """Berkeley Earth should auto-download the GCS land-and-ocean file."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmpdir = Path(tmpdir)
             config = PipelineConfig(
@@ -67,7 +67,8 @@ class TestManualConnectors:
             
             from data_pipeline.connectors.berkeley_earth import fetch_berkeley_earth
             result = fetch_berkeley_earth(config)
-            assert result.status == "skipped"
+            assert result.status == "success"
+            assert result.records_fetched >= 4000
     
     def test_climate_watch_skipped(self):
         """Climate Watch should return error/skipped status."""
