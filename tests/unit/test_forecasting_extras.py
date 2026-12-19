@@ -18,7 +18,10 @@ from pyworldx.forecasting.ensemble import (
 )
 from pyworldx.forecasting.summaries import compute_summary, extract_percentile_band
 from pyworldx.forecasting.thresholds import probability_of_threshold
-from pyworldx.forecasting.uncertainty import decompose_uncertainty
+from pyworldx.forecasting.uncertainty import (
+    decompose_uncertainty,
+    format_decomposition_report,
+)
 from pyworldx.observability.reports import ForecastReport
 
 
@@ -118,6 +121,109 @@ class TestDecomposeUncertainty:
     def test_empty_results(self) -> None:
         decomp = decompose_uncertainty([], [])
         assert decomp == {}
+
+    @staticmethod
+    def _member(**trajectories: list[float]) -> RunResult:
+        length = max((len(v) for v in trajectories.values()), default=0)
+        return RunResult(
+            time_index=np.arange(length, dtype=float),
+            trajectories={
+                name: np.asarray(values, dtype=float)
+                for name, values in trajectories.items()
+            },
+        )
+
+    def test_variables_default_and_member_missing_variable(self) -> None:
+        results = [
+            self._member(X=[1.0, 5.0]),
+            self._member(X=[2.0, 6.0]),
+            self._member(Y=[3.0, 4.0]),
+        ]
+        labels = [
+            {"p": UncertaintyType.PARAMETER},
+            {"p": UncertaintyType.PARAMETER},
+            {"p": UncertaintyType.PARAMETER},
+        ]
+        decomp = decompose_uncertainty(results, labels)
+        assert set(decomp) == {"X"}
+        assert decomp["X"]["parameter"] == pytest.approx(1.0)
+        assert decomp["X"]["scenario"] == 0.0
+
+    def test_short_trajectory_leaves_too_few_values(self) -> None:
+        results = [
+            self._member(X=[1.0, 5.0]),
+            self._member(Y=[2.0, 6.0]),
+            self._member(X=[]),
+        ]
+        labels = [
+            {"p": UncertaintyType.PARAMETER},
+            {"p": UncertaintyType.PARAMETER},
+            {"p": UncertaintyType.PARAMETER},
+        ]
+        decomp = decompose_uncertainty(results, labels, variables=["X"], time_index=0)
+        assert decomp["X"] == {
+            "parameter": 0.0,
+            "scenario": 0.0,
+            "exogenous_input": 0.0,
+            "initial_condition": 0.0,
+        }
+
+    def test_constant_values_return_zero_fractions(self) -> None:
+        results = [
+            self._member(X=[2.0, 2.0]),
+            self._member(X=[2.0, 2.0]),
+        ]
+        labels = [
+            {"p": UncertaintyType.PARAMETER},
+            {"p": UncertaintyType.PARAMETER},
+        ]
+        decomp = decompose_uncertainty(results, labels, variables=["X"])
+        assert all(value == 0.0 for value in decomp["X"].values())
+
+    def test_grouping_skips_short_missing_unlabelled_and_structural(self) -> None:
+        results = [
+            self._member(X=[0.0, 4.0]),
+            self._member(X=[0.0, 6.0]),
+            self._member(X=[]),
+            self._member(Y=[0.0, 5.0]),
+            self._member(X=[0.0, 6.0]),
+        ]
+        labels = [
+            {"p": UncertaintyType.PARAMETER, "note": UncertaintyType.STRUCTURAL_NOTE},
+            {"s": UncertaintyType.SCENARIO},
+        ]
+        decomp = decompose_uncertainty(
+            results, labels, variables=["X"], time_index=1
+        )
+        assert decomp["X"] == {
+            "parameter": 0.0,
+            "scenario": 0.0,
+            "exogenous_input": 0.0,
+            "initial_condition": 0.0,
+        }
+
+
+class TestFormatDecompositionReport:
+    def test_formats_sorted_percentages_and_bars(self) -> None:
+        report = format_decomposition_report(
+            {"X": {"parameter": 0.75, "scenario": 0.25}}
+        )
+        lines = report.splitlines()
+        assert lines[:3] == [
+            "Uncertainty Decomposition Report",
+            "=" * 40,
+            "",
+        ]
+        assert lines[3] == "X:"
+        assert lines[4].startswith("  parameter") and lines[4].endswith("#" * 37)
+        assert "75.0%" in lines[4]
+        assert lines[5].startswith("  scenario") and lines[5].endswith("#" * 12)
+        assert "25.0%" in lines[5]
+
+    def test_empty_decomposition(self) -> None:
+        assert format_decomposition_report({}) == (
+            "Uncertainty Decomposition Report\n" + "=" * 40
+        )
 
 
 class TestForecastReport:
