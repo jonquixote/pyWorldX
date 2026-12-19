@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import sqlite3
 import zipfile
 from pathlib import Path
@@ -849,6 +850,44 @@ class TestManualConnectorsOffline:
         rows = _fetch_rows(config.metadata_db)
         assert len(rows) == 1 and rows[0][1] == "error"
         assert read_raw("berkeley_earth", tmp_path / "raw") is None
+
+    def test_berkeley_unreadable_local_file_logged_error(
+        self, tmp_path: Path
+    ) -> None:
+        local = tmp_path / "unreadable.txt"
+        local.write_text(_berkeley_text(), encoding="utf-8")
+        local.chmod(0o000)
+        try:
+            if os.access(local, os.R_OK):
+                pytest.skip("chmod 0o000 not effective (running as root?)")
+            from data_pipeline.connectors.berkeley_earth import (
+                fetch_berkeley_earth,
+            )
+
+            config = _config(tmp_path)
+            result = fetch_berkeley_earth(config, local_file=local)
+            assert result.status == "error"
+            assert "Could not read local Berkeley Earth file" in (
+                result.error_message or ""
+            )
+            assert str(local) in (result.error_message or "")
+            rows = _fetch_rows(config.metadata_db)
+            assert len(rows) == 1
+            assert rows[0][0] == "berkeley_earth"
+            assert rows[0][1] == "error"
+            assert read_raw("berkeley_earth", tmp_path / "raw") is None
+        finally:
+            local.chmod(0o644)
+
+    def test_berkeley_file_with_bom_parses(self, tmp_path: Path) -> None:
+        local = tmp_path / "bom.txt"
+        local.write_bytes(b"\xef\xbb\xbf" + _berkeley_text().encode("utf-8"))
+        from data_pipeline.connectors.berkeley_earth import fetch_berkeley_earth
+
+        config = _config(tmp_path)
+        result = fetch_berkeley_earth(config, local_file=local)
+        assert result.status == "success"
+        assert result.records_fetched == 5
 
     def test_berkeley_parse_validation_and_land_only_rows(self) -> None:
         from data_pipeline.connectors.berkeley_earth import parse_berkeley_earth

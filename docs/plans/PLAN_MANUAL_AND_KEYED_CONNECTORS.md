@@ -88,8 +88,9 @@ Decisions recorded:
 - **Parser (real schema):** each data row has **12** whitespace-separated
   fields: `Year, Month` followed by five `(Anomaly, Unc.)` pairs —
   monthly, annual, five-year, ten-year, twenty-year. The old 5-column
-  mapping wrongly consumed the *annual* column as monthly `anomaly` and
-  dropped early rows when NaN. New columns: `year`, `month`, `anomaly`,
+  mapping misparsed real 12-token rows: pandas emitted all-NaN rows from
+  the trailing columns, and `dropna` then discarded every row. New
+  columns: `year`, `month`, `anomaly`,
   `uncertainty`, `annual_anomaly`, `annual_uncertainty`,
   `five_year_anomaly`, `five_year_uncertainty`, `ten_year_anomaly`,
   `ten_year_uncertainty`, `twenty_year_anomaly`,

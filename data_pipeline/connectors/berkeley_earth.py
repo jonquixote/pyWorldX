@@ -235,7 +235,7 @@ def fetch_berkeley_earth(
         source_url = DATA_URL
 
     try:
-        df = parse_berkeley_earth(content.decode("utf-8", errors="replace"))
+        df = parse_berkeley_earth(content.decode("utf-8-sig", errors="replace"))
     except ValueError as e:
         duration = time.time() - t0
         message = f"Could not parse Berkeley Earth data from {source_url}: {e}"
