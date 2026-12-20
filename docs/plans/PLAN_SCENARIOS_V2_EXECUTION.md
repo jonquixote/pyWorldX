@@ -1,10 +1,9 @@
 # Plan: make v2 scenarios executable (engine stock events, anchored ramps, registrar interaction)
 
-**Status: STEPS 2–3 COMPLETE 2026-12-19 (commit `244ab25` on
-`agent/scenarios-v2-steps23`). Stock events, anchored ramps, and
-registrar interaction implemented per step-1 audit decisions. Full
-suite 1524 passed, 1 skipped, 20 deselected. Branch ready for owner
-review and merge.**
+**Status: STEPS 2–3 COMPLETE AND MERGED in PR #13
+(`1192195`, 2026-12-19). Stock events, anchored ramps, and registrar
+interaction implemented per step-1 audit decisions; strict-mypy CI fix
+in `19a0141`. Full suite 1524 passed, 1 skipped, 20 deselected.**
 
 Original draft REWORKED after independent plan review (2026-12-15)
 with probe-verified evidence that the original assumptions were wrong.
