@@ -26,10 +26,10 @@ Key design decisions from Q52:
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass, field
 
 from pyworldx.core.quantities import Quantity
-
 
 # ── Constants ─────────────────────────────────────────────────────────
 
@@ -100,7 +100,11 @@ class CentralRegistrar:
         self.overshoot_tolerance = overshoot_tolerance
         self.enabled = enabled
 
-    def resolve(self, shared: dict[str, Quantity]) -> SupplyResolution:
+    def resolve(
+        self,
+        shared: dict[str, Quantity],
+        policy_targets: Collection[str] = (),
+    ) -> SupplyResolution:
         """Read demands from shared state, enforce ceiling, write multipliers.
 
         Supply is computed from energy sector outputs (EJ/yr):
@@ -111,11 +115,20 @@ class CentralRegistrar:
           - energy_demand_{sector_name}: float — each sector's energy demand
           - liquid_funds_{sector_name}: float — each sector's Ability to Pay
           - security_value_{sector_name}: float — each sector's strategic priority
+          - supply_multiplier_{sector_name}: active anchored policy factor
+            for keys listed in ``policy_targets``
 
         Writes to shared_state:
-          - supply_multiplier_{sector_name}: float (0.0–1.0)
+          - supply_multiplier_{sector_name}: float — physical allocation
+            multiplied by the active policy factor (if any)
           - total_energy_supply_ej: float (EJ/yr)
           - total_energy_demand_ej: float (EJ/yr)
+
+        ``policy_targets`` is the set of shared keys controlled by
+        parameter policy events. For those keys the value written by the
+        policy slot (0a) is treated as a multiplicative factor layered on
+        top of the registrar's physical allocation, so the registrar does
+        not erase scenario policy.
         """
         if not self.enabled:
             return SupplyResolution(
@@ -188,12 +201,14 @@ class CentralRegistrar:
         )
 
         if not ceiling_breached:
-            # All demands satisfied — multipliers all 1.0
+            # All demands satisfied — multipliers all 1.0 (× active policy)
             multipliers = {d.sector_name: 1.0 for d in demands}
             for d in demands:
-                shared[f"supply_multiplier_{d.sector_name}"] = Quantity(
-                    1.0, "dimensionless"
+                key = f"supply_multiplier_{d.sector_name}"
+                factor = self._policy_factor(
+                    shared, key, policy_targets
                 )
+                shared[key] = Quantity(factor, "dimensionless")
             return SupplyResolution(
                 total_demand=total_demand,
                 total_supply=total_supply,
@@ -206,9 +221,9 @@ class CentralRegistrar:
 
         # ── 5. Write multipliers back to shared state ────────────────
         for sector_name, mult in multipliers.items():
-            shared[f"supply_multiplier_{sector_name}"] = Quantity(
-                mult, "dimensionless"
-            )
+            key = f"supply_multiplier_{sector_name}"
+            factor = self._policy_factor(shared, key, policy_targets)
+            shared[key] = Quantity(mult * factor, "dimensionless")
 
         return SupplyResolution(
             total_demand=total_demand,
@@ -216,6 +231,23 @@ class CentralRegistrar:
             ceiling_breached=True,
             multipliers=multipliers,
         )
+
+    @staticmethod
+    def _policy_factor(
+        shared: dict[str, Quantity],
+        key: str,
+        policy_targets: Collection[str],
+    ) -> float:
+        """Return the active anchored policy factor for a multiplier key.
+
+        Keys not controlled by a parameter policy event return 1.0 so the
+        registrar's historical behaviour is unchanged.
+        """
+        if key not in policy_targets:
+            return 1.0
+        return shared.get(
+            key, Quantity(1.0, "dimensionless")
+        ).magnitude
 
     def _allocate(
         self,

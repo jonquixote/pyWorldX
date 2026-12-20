@@ -55,6 +55,9 @@ class RunManifest:
     sector_versions: dict[str, str] = field(default_factory=dict)
     substep_integrators: dict[str, str] = field(default_factory=dict)
 
+    # Applied exogenous stock events: {"target", "t", "before", "after"}
+    stock_events: list[dict[str, Any]] = field(default_factory=list)
+
     # Runtime
     wall_clock_seconds: float = 0.0
     started_at: str = ""
@@ -82,6 +85,7 @@ class RunManifest:
             "active_sectors": self.active_sectors,
             "sector_versions": self.sector_versions,
             "substep_integrators": self.substep_integrators,
+            "stock_events": self.stock_events,
             "wall_clock_seconds": self.wall_clock_seconds,
             "started_at": self.started_at,
             "completed_at": self.completed_at,
@@ -140,7 +144,7 @@ def build_manifest(
             for s in sectors
             if hasattr(s, "metadata")
         },
-        started_at=datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
+        started_at=datetime.datetime.now(tz=datetime.UTC).isoformat(),
         hostname=platform.node(),
         python_version=sys.version.split()[0],
     )
@@ -149,7 +153,7 @@ def build_manifest(
 
 def finalize_manifest(manifest: RunManifest) -> None:
     """Mark a manifest as completed with wall-clock time."""
-    now = datetime.datetime.now(tz=datetime.timezone.utc).isoformat()
+    now = datetime.datetime.now(tz=datetime.UTC).isoformat()
     manifest.completed_at = now
 
     if manifest.started_at:

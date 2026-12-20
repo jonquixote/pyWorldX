@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
-
 import numpy as np
 import pandas as pd
+import pytest
 
 from pyworldx.core.engine import Engine
 from pyworldx.core.quantities import Quantity
-from pyworldx.scenarios.runner import build_exogenous_injector, build_policy_applier
+from pyworldx.scenarios.runner import (
+    build_exogenous_injector,
+    build_policy_applier,
+    build_stock_applier,
+)
 from pyworldx.scenarios.scenario import PolicyEvent, PolicyShape, Scenario
 from pyworldx.sectors.base import RunContext
-
 
 # ── Minimal sector for testing ──────────────────────────────────────
 
@@ -194,6 +197,291 @@ class TestBuildPolicyApplier:
         assert applier is not None
         result = applier({"x": 50.0}, t=10.0)
         assert result["x"] == 100.0
+
+
+class TestAnchoredPolicyApplier:
+    def test_step_does_not_compound(self) -> None:
+        scenario = Scenario(
+            name="step",
+            description="",
+            start_year=1900,
+            end_year=1905,
+            policy_events=[
+                PolicyEvent(
+                    "aux_var",
+                    PolicyShape.STEP,
+                    t_start=1.0,
+                    t_end=3.0,
+                    magnitude=10.0,
+                )
+            ],
+        )
+        result = _make_engine(
+            policy_applier=build_policy_applier(scenario)
+        ).run()
+        np.testing.assert_allclose(
+            result.trajectories["aux_var"], [0, 0, 10, 10, 10, 0]
+        )
+
+    def test_pulse_does_not_compound(self) -> None:
+        scenario = Scenario(
+            name="pulse",
+            description="",
+            start_year=1900,
+            end_year=1905,
+            policy_events=[
+                PolicyEvent(
+                    "aux_var",
+                    PolicyShape.PULSE,
+                    t_start=1.0,
+                    t_end=3.0,
+                    magnitude=10.0,
+                )
+            ],
+        )
+        result = _make_engine(
+            policy_applier=build_policy_applier(scenario)
+        ).run()
+        np.testing.assert_allclose(
+            result.trajectories["aux_var"], [0, 0, 10, 10, 10, 0]
+        )
+
+    def test_ramp_is_anchored_and_holds_after_end(self) -> None:
+        scenario = Scenario(
+            name="ramp",
+            description="",
+            start_year=1900,
+            end_year=1907,
+            policy_events=[
+                PolicyEvent(
+                    "aux_var",
+                    PolicyShape.RAMP,
+                    t_start=1.0,
+                    t_end=5.0,
+                    rate=-0.1,
+                )
+            ],
+        )
+        engine = Engine(
+            sectors=[_StubSector()],
+            master_dt=1.0,
+            t_start=0.0,
+            t_end=7.0,
+            policy_applier=build_policy_applier(scenario),
+        )
+        result = engine.run()
+        np.testing.assert_allclose(
+            result.trajectories["aux_var"],
+            [0, 0, 0, -0.1, -0.2, -0.3, -0.4, -0.4],
+        )
+
+    def test_multiple_events_sum_offsets(self) -> None:
+        scenario = Scenario(
+            name="multi",
+            description="",
+            start_year=1900,
+            end_year=1905,
+            policy_events=[
+                PolicyEvent(
+                    "aux_var", PolicyShape.STEP, t_start=1.0, magnitude=10.0
+                ),
+                PolicyEvent(
+                    "aux_var", PolicyShape.STEP, t_start=2.0, magnitude=20.0
+                ),
+            ],
+        )
+        engine = Engine(
+            sectors=[_StubSector()],
+            master_dt=1.0,
+            t_start=0.0,
+            t_end=4.0,
+            policy_applier=build_policy_applier(scenario),
+        )
+        result = engine.run()
+        np.testing.assert_allclose(
+            result.trajectories["aux_var"], [0, 0, 10, 30, 30]
+        )
+
+
+class TestPolicyEventStockValidation:
+    def test_default_target_kind_is_parameter(self) -> None:
+        event = PolicyEvent(
+            "x", PolicyShape.STEP, t_start=0.0, magnitude=1.0
+        )
+        assert event.target_kind == "parameter"
+
+    def test_stock_step_accepted(self) -> None:
+        event = PolicyEvent(
+            "IC",
+            PolicyShape.STEP,
+            t_start=10.0,
+            magnitude=0.5,
+            target_kind="stock",
+        )
+        assert event.target_kind == "stock"
+        assert event.t_end is None
+
+    def test_stock_ramp_rejected(self) -> None:
+        with pytest.raises(ValueError, match="STEP or PULSE"):
+            PolicyEvent(
+                "IC",
+                PolicyShape.RAMP,
+                t_start=0.0,
+                rate=-0.1,
+                target_kind="stock",
+            )
+
+    def test_stock_custom_rejected(self) -> None:
+        with pytest.raises(ValueError, match="STEP or PULSE"):
+            PolicyEvent(
+                "IC",
+                PolicyShape.CUSTOM,
+                t_start=0.0,
+                custom_fn=lambda base, t: base,
+                target_kind="stock",
+            )
+
+    def test_stock_t_end_rejected(self) -> None:
+        with pytest.raises(ValueError, match="t_end=None"):
+            PolicyEvent(
+                "IC",
+                PolicyShape.STEP,
+                t_start=0.0,
+                t_end=5.0,
+                magnitude=0.5,
+                target_kind="stock",
+            )
+
+    @pytest.mark.parametrize("magnitude", [None, -0.1, 1.1])
+    def test_stock_magnitude_bounds(
+        self, magnitude: float | None
+    ) -> None:
+        with pytest.raises(ValueError, match="magnitude in"):
+            PolicyEvent(
+                "IC",
+                PolicyShape.STEP,
+                t_start=0.0,
+                magnitude=magnitude,
+                target_kind="stock",
+            )
+
+    def test_stock_apply_rejected(self) -> None:
+        event = PolicyEvent(
+            "IC",
+            PolicyShape.STEP,
+            t_start=0.0,
+            magnitude=0.5,
+            target_kind="stock",
+        )
+        with pytest.raises(ValueError, match="parameter"):
+            event.apply(100.0, 1.0)
+
+    def test_apply_policies_ignores_stock_events(self) -> None:
+        scenario = Scenario(
+            name="mixed",
+            description="",
+            start_year=1900,
+            end_year=1910,
+            policy_events=[
+                PolicyEvent(
+                    "IC",
+                    PolicyShape.STEP,
+                    t_start=0.0,
+                    magnitude=0.5,
+                    target_kind="stock",
+                ),
+                PolicyEvent(
+                    "x", PolicyShape.STEP, t_start=0.0, magnitude=10.0
+                ),
+            ],
+        )
+        result = scenario.apply_policies({"IC": 100.0, "x": 5.0}, t=1.0)
+        assert result["IC"] == 100.0
+        assert result["x"] == 15.0
+
+    def test_policy_applier_none_for_stock_only(self) -> None:
+        scenario = Scenario(
+            name="stock_only",
+            description="",
+            start_year=1900,
+            end_year=1910,
+            policy_events=[
+                PolicyEvent(
+                    "IC",
+                    PolicyShape.STEP,
+                    t_start=0.0,
+                    magnitude=0.5,
+                    target_kind="stock",
+                )
+            ],
+        )
+        assert build_policy_applier(scenario) is None
+        assert build_stock_applier(scenario) is not None
+
+    def test_stock_applier_none_for_parameter_only(self) -> None:
+        scenario = Scenario(
+            name="parameter_only",
+            description="",
+            start_year=1900,
+            end_year=1910,
+            policy_events=[
+                PolicyEvent(
+                    "x", PolicyShape.STEP, t_start=0.0, magnitude=1.0
+                )
+            ],
+        )
+        assert build_stock_applier(scenario) is None
+
+
+class TestCentralRegistrarPolicyLayer:
+    def test_not_breached_multiplies_policy_factor(self) -> None:
+        from pyworldx.core.central_registrar import CentralRegistrar
+
+        shared = {
+            "fossil_output": Quantity(1000.0, "energy_units"),
+            "energy_demand_fossil": Quantity(100.0, "energy_units"),
+            "supply_multiplier_fossil": Quantity(0.5, "dimensionless"),
+        }
+        result = CentralRegistrar().resolve(
+            shared, policy_targets={"supply_multiplier_fossil"}
+        )
+        assert not result.ceiling_breached
+        assert shared["supply_multiplier_fossil"].magnitude == pytest.approx(
+            0.5
+        )
+
+    def test_breached_multiplies_allocation_by_policy_factor(self) -> None:
+        from pyworldx.core.central_registrar import CentralRegistrar
+
+        shared = {
+            "fossil_output": Quantity(100.0, "energy_units"),
+            "energy_demand_fossil": Quantity(100.0, "energy_units"),
+            "supply_multiplier_fossil": Quantity(0.5, "dimensionless"),
+        }
+        result = CentralRegistrar().resolve(
+            shared, policy_targets={"supply_multiplier_fossil"}
+        )
+        assert result.ceiling_breached
+        allocation = result.multipliers["fossil"]
+        assert shared["supply_multiplier_fossil"].magnitude == pytest.approx(
+            allocation * 0.5
+        )
+        assert shared["supply_multiplier_fossil"].magnitude != pytest.approx(
+            allocation
+        )
+
+    def test_without_policy_targets_registrar_overwrites(self) -> None:
+        from pyworldx.core.central_registrar import CentralRegistrar
+
+        shared = {
+            "fossil_output": Quantity(1000.0, "energy_units"),
+            "energy_demand_fossil": Quantity(100.0, "energy_units"),
+            "supply_multiplier_fossil": Quantity(0.5, "dimensionless"),
+        }
+        CentralRegistrar().resolve(shared)
+        assert shared["supply_multiplier_fossil"].magnitude == pytest.approx(
+            1.0
+        )
 
 
 # ── Task 2: Exogenous injector tests ────────────────────────────────

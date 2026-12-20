@@ -10,11 +10,13 @@ graph.py, loops.py, multirate.py, and balance.py.
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 import numpy as np
 
 from pyworldx.core.balance import BalanceAuditor
+from pyworldx.core.central_registrar import CentralRegistrar
 from pyworldx.core.graph import DependencyGraph, build_dependency_graph
 from pyworldx.core.integrators import rk4_step
 from pyworldx.core.loops import LoopResult, resolve_algebraic_loop
@@ -33,7 +35,6 @@ from pyworldx.observability.tracing import (
     TraceCollector,
     TraceLevel,
 )
-from pyworldx.core.central_registrar import CentralRegistrar
 from pyworldx.sectors.base import RunContext
 
 # Re-export for backward compatibility
@@ -41,6 +42,13 @@ __all__ = [
     "Engine",
     "IncompatibleTimestepError",
     "resolve_substep_ratio",
+]
+
+# Engine stock hook: (all_stocks, prev_t, t, applied_indices) ->
+# (event records, updated applied indices). Mutates all_stocks in place.
+StockApplier = Callable[
+    [dict[str, Quantity], float, float, set[int]],
+    tuple[list[dict[str, Any]], set[int]],
 ]
 
 
@@ -68,6 +76,7 @@ class Engine:
         trace_level: str = "OFF",
         trace_ring_buffer_size: int = 2,
         policy_applier: Callable[[dict[str, float], float], dict[str, float]] | None = None,
+        stock_applier: StockApplier | None = None,
         exogenous_injector: Callable[[float], dict[str, float]] | None = None,
         central_registrar: CentralRegistrar | None = None,
         strict_bootstrap: bool = False,
@@ -81,6 +90,7 @@ class Engine:
         self.trace_level = TraceLevel(trace_level.lower())
         self.trace_ring_buffer_size = trace_ring_buffer_size
         self._policy_applier = policy_applier
+        self._stock_applier = stock_applier
         self._exogenous_injector = exogenous_injector
         self._central_registrar = central_registrar
         self._strict_bootstrap = strict_bootstrap
@@ -121,11 +131,25 @@ class Engine:
         """Execute the full simulation and return structured results."""
         manifest = build_manifest(self.sectors)
 
+        # Parameter policy targets exposed by build_policy_applier (if any).
+        # Used to seed neutral supply multipliers and to let the registrar
+        # layer policy factors multiplicatively.
+        policy_targets: frozenset[str] = frozenset(
+            getattr(self._policy_applier, "policy_targets", ())
+        )
+
         # Shared auxiliary/observable state (inter-sector communication)
         shared: dict[str, Quantity] = {}
 
         # Set known defaults before any sector runs
         shared["pollution_efficiency"] = Quantity(1.0, "dimensionless")
+
+        # Seed neutral supply multipliers targeted by parameter policy
+        # events so anchored ramps/steps have a baseline (1.0) even when
+        # the CentralRegistrar is disabled.
+        for target in policy_targets:
+            if target.startswith("supply_multiplier_"):
+                shared.setdefault(target, Quantity(1.0, "dimensionless"))
 
         ctx = RunContext(
             master_dt=self.master_dt,
@@ -185,8 +209,11 @@ class Engine:
         # ── Master time loop ─────────────────────────────────────────
         t = self.t_start
         steps = int(round((self.t_end - self.t_start) / self.master_dt))
+        applied_stock_event_indices: set[int] = set()
 
         for step_idx in range(steps):
+            prev_t = t - self.master_dt
+
             # ── 0a) Apply policy events to shared state ─────────────
             if self._policy_applier is not None:
                 shared_floats = {k: v.magnitude for k, v in shared.items()}
@@ -194,6 +221,21 @@ class Engine:
                 for k, fval in shared_floats_out.items():
                     if k in shared and k not in all_stocks:
                         shared[k] = Quantity(fval, shared[k].unit)
+
+            # ── 0a') Apply stock policy events (once per event) ─────
+            if self._stock_applier is not None:
+                stock_records, applied_stock_event_indices = (
+                    self._stock_applier(
+                        all_stocks,
+                        prev_t,
+                        t,
+                        applied_stock_event_indices,
+                    )
+                )
+                for stock_record in stock_records:
+                    target = stock_record["target"]
+                    shared[target] = all_stocks[target]
+                manifest.stock_events.extend(stock_records)
 
             # ── 0b) Inject exogenous overrides into shared state ────
             if self._exogenous_injector is not None:
@@ -230,7 +272,9 @@ class Engine:
 
             # ── 1b) CentralRegistrar: resolve demands, enforce ceiling ─
             if self._central_registrar is not None:
-                self._central_registrar.resolve(shared)
+                self._central_registrar.resolve(
+                    shared, policy_targets=policy_targets
+                )
 
             # ── 2) Resolve algebraic loops in single-rate domain ─────
             for loop_info in self.dep_graph.loops:
