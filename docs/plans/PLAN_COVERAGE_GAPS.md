@@ -1,12 +1,12 @@
 # Plan: close pyworldx coverage gaps (measured, prioritized)
 
-**Status: IMPLEMENTED 2026-12-18 on `agent/coverage-gaps`
-(steps 1–5 + 7; step 6 runner execution tests deferred until
-`PLAN_SCENARIOS_V2_EXECUTION` lands its runner wiring). Measured
-2026-12-18 on the offline default suite (Python 3.14): pyworldx 96.21%
-lines / 88.65% branches / 93.16% functions over 4726 statements;
-floors raised to lines/statements 95 / branches 88 / functions 90 /
-combined 93.**
+**Status: IMPLEMENTED 2026-12-19 (steps 1–7 complete). Steps 1–5 and 7
+merged via PR #11; step 6 runner execution tests landed on
+`agent/runner-coverage` after the scenarios v2 runner wiring merged in
+PR #13. Measured 2026-12-19 on the offline default suite (Python 3.14):
+pyworldx 96.83% lines / 89.61% branches / 94.25% functions over 4819
+statements, combined 95.41%; floors remain lines/statements 95 /
+branches 88 / functions 90 / combined 93.**
 
 ## Evidence (2026-12-15 measurement, offline default suite)
 
@@ -121,13 +121,38 @@ Implemented steps 1–5 and 7 on `agent/coverage-gaps` off `main` (`270c671`):
   `forecasting/ensemble.py` (86.57%), `adapters/wiliam_adapter.py`
   (86.84%), `presets.py` (87.88%) and `core/engine.py` (88.29%).
 
+## Step 6 completion (2026-12-19)
+
+Completed on `agent/runner-coverage` after PR #13 (scenarios v2 steps
+2–3 runner wiring) and PR #14 (Climate Watch) merged:
+
+- **New tests:** `tests/unit/test_scenario_runner.py` (5 tests) covers
+  `run_scenarios` serial and parallel (`ProcessPoolExecutor`) execution,
+  per-scenario failure capture in both modes, `n_completed`/`n_failed`,
+  default and explicit `engine_kwargs`, end-to-end `_run_single_scenario`
+  wiring (parameter policy via `PolicyApplier`, stock-event provenance,
+  exogenous interpolation, `parameter_overrides` passed to the sector
+  factory), and the `PolicyApplier` missing-target baseline branch.
+- **`scenarios/runner.py`:** 100% lines and branches (119/119
+  statements, 40/40 branches; up from 61.43% lines / 55.56% branches at
+  plan start and 76.73% lines / 77.50% branches after PR #13).
+- **Suite:** **1536 passed, 1 skipped, 20 deselected**.
+- **Metrics (offline default suite, Python 3.14):** lines/statements
+  **96.83% (4666/4819)**; branches **89.61% (1052/1174)**; functions
+  **94.25%**; combined **95.41%**. `scripts/check_coverage.py` passes.
+- **Ratchet status:** `.coverage-thresholds.json` unchanged at
+  95/88/90/93. Branch margin is now wider, but raising floors above
+  these levels still awaits the py3.12 CI coverage verification noted
+  in step 7.
+
 ## Files touched (expected)
 
 - Tests: `tests/unit/test_quantities.py` (extended),
   `test_integrators.py` (extended), `test_calibration_shims.py` (new),
   `test_validation_harness.py` (new), `test_sectors_base.py` (new),
   `test_data_transforms.py` (extended), `test_reports.py` (new),
-  `test_forecasting_extras.py` (extended)
+  `test_forecasting_extras.py` (extended), `test_scenario_runner.py`
+  (new, step 6)
 - Deleted: `pyworldx/core/state.py` (step 1 decision)
 - `.coverage-thresholds.json` (raised floors); no workflow edit needed
   (checker reads the thresholds file)
