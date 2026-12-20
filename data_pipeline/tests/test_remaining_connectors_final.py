@@ -22,9 +22,11 @@ class TestAllNormalizersRegistered:
         pass
     
     def test_climate_watch_normalizer(self):
-        """Climate Watch is manual helper, no normalizer needed."""
-        # Climate Watch is a manual download helper
-        pass
+        """Climate Watch is raw-only until ontology mappings are decided."""
+        assert not any(
+            key == "climate_watch" or key.startswith("climate_watch_")
+            for key in NORMALIZER_REGISTRY
+        )
     
     def test_ei_review_normalizer(self):
         """EI Review should have normalizer."""
@@ -70,8 +72,8 @@ class TestManualConnectors:
             assert result.status == "success"
             assert result.records_fetched >= 4000
     
-    def test_climate_watch_skipped(self):
-        """Climate Watch should return error/skipped status."""
+    def test_climate_watch_auto_download(self):
+        """Climate Watch should auto-download and melt the historical ZIP."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmpdir = Path(tmpdir)
             config = PipelineConfig(
@@ -82,10 +84,11 @@ class TestManualConnectors:
             )
             config.raw_dir.mkdir()
             init_db(config.metadata_db)
-            
+
             from data_pipeline.connectors.climate_watch import fetch_climate_watch
             result = fetch_climate_watch(config)
-            assert result.status in ("error", "skipped")
+            assert result.status == "success"
+            assert result.records_fetched >= 1_000_000
     
     def test_un_comtrade_skipped(self):
         """UN Comtrade should return error/skipped status.
