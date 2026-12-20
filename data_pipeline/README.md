@@ -125,7 +125,7 @@ Sources (37) → Connectors → Raw Parquet → Transforms (9) → Aligned Parqu
 | Source | Notes |
 |---|---|
 | UN Comtrade | Auth required for API |
-| Climate Watch | API DNS failure (covered by other sources) |
+| Climate Watch | Raw-only auto-download ZIP → long form (license metadata inconsistent; owner/legal flag) |
 | Berkeley Earth | Auto-download from GCS (CC BY-NC 4.0; local file override) |
 
 ---

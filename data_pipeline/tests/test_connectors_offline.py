@@ -666,6 +666,40 @@ def _berkeley_text() -> str:
     ]) + "\n"
 
 
+def _climate_watch_csv() -> str:
+    return (
+        "ISO,Country,Data source,Sector,Gas,Unit,2021,2020,2019\n"
+        "USA,United States,Climate Watch,Energy,CO2,MtCO₂e,100.5,N/A,-0.5\n"
+        "WORLD,World,PIK,Total including LULUCF,All GHG,MtCO₂e,N/A,200.25,300\n"
+        "USA.GA,Georgia,US,Transportation,CH4,MtCO₂e,10,20.5,N/A\n"
+        "GEO,Georgia,Climate Watch,Agriculture,N2O,MtCO₂e,N/A,N/A,-3\n"
+    )
+
+
+def _climate_watch_sources_csv() -> str:
+    return (
+        "Source,Property,Value\n"
+        "historical_emissions_climate_watch,Summary of License,"
+        "Creative Commons Attribution-NonCommercial 4.0 International\n"
+        "historical_emissions_climate_watch,Link to License or Terms of Service,"
+        "https://creativecommons.org/licenses/by/4.0/\n"
+    )
+
+
+def _climate_watch_zip() -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(
+            "historical_emissions.csv",
+            b"\xef\xbb\xbf" + _climate_watch_csv().encode("utf-8"),
+        )
+        zf.writestr(
+            "sources.csv",
+            b"\xef\xbb\xbf" + _climate_watch_sources_csv().encode("utf-8"),
+        )
+    return buf.getvalue()
+
+
 class TestManualConnectorsOffline:
     def test_berkeley_local_file_success(self, tmp_path: Path) -> None:
         local = tmp_path / "Land_and_Ocean_complete.txt"
@@ -913,12 +947,294 @@ class TestManualConnectorsOffline:
         with pytest.raises(ValueError, match="No data rows"):
             parse_berkeley_earth("% only comments\n\n")
 
-    def test_climate_watch_skipped_without_network(self, tmp_path: Path) -> None:
+    def test_climate_watch_auto_download_melts_zip(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        content = _climate_watch_zip()
+        sha = hashlib.sha256(content).hexdigest()
+        seen: dict[str, object] = {}
+
+        def fake_cache(**kwargs: object) -> tuple[bytes, str, bool]:
+            seen.update(kwargs)
+            return content, sha, True
+
+        monkeypatch.setattr(
+            "data_pipeline.connectors.climate_watch.fetch_with_cache",
+            fake_cache,
+        )
+        from data_pipeline.connectors.climate_watch import (
+            DATA_URL,
+            OUTPUT_COLUMNS,
+            fetch_climate_watch,
+        )
+
+        config = _config(tmp_path)
+        result = fetch_climate_watch(config)
+        assert result.status == "success"
+        assert result.records_fetched == 7
+        assert result.checksum_sha256 == sha
+        assert result.source_version == "historical_emissions"
+        assert result.cache_hit is True
+        assert seen == {
+            "url": DATA_URL,
+            "cache_dir": config.cache_dir,
+            "source_id": "climate_watch",
+            "ttl_days": config.cache_ttl_days,
+            "timeout": 180,
+        }
+
+        df = read_raw("climate_watch", tmp_path / "raw")
+        assert df is not None
+        assert list(df.columns) == list(OUTPUT_COLUMNS)
+        assert len(df) == 7
+        assert set(df["source_id"]) == {"climate_watch"}
+        assert df["fetched_at"].nunique() == 1
+        assert isinstance(df["fetched_at"].iloc[0], str)
+        assert pd.api.types.is_integer_dtype(df["year"])
+        assert pd.api.types.is_float_dtype(df["value"])
+        assert set(df["unit"]) == {"MtCO₂e"}
+        assert df["country_code"].dtype == object
+
+        ordered = df.sort_values(["country_code", "year"], kind="stable").reset_index(drop=True)
+        assert list(zip(
+            ordered["country_code"],
+            ordered["country"],
+            ordered["data_source"],
+            ordered["sector"],
+            ordered["gas"],
+            ordered["year"],
+            ordered["value"],
+        )) == [
+            ("GEO", "Georgia", "Climate Watch", "Agriculture", "N2O", 2019, -3.0),
+            ("USA", "United States", "Climate Watch", "Energy", "CO2", 2019, -0.5),
+            ("USA", "United States", "Climate Watch", "Energy", "CO2", 2021, 100.5),
+            ("USA.GA", "Georgia", "US", "Transportation", "CH4", 2020, 20.5),
+            ("USA.GA", "Georgia", "US", "Transportation", "CH4", 2021, 10.0),
+            ("WORLD", "World", "PIK", "Total including LULUCF", "All GHG", 2019, 300.0),
+            ("WORLD", "World", "PIK", "Total including LULUCF", "All GHG", 2020, 200.25),
+        ]
+
+        assert _fetch_rows(config.metadata_db) == [
+            ("climate_watch", "success", None)
+        ]
+        conn = sqlite3.connect(str(config.metadata_db))
+        try:
+            row = conn.execute(
+                "SELECT version, checksum_sha256, records_fetched, url, format "
+                "FROM source_versions WHERE source_id = 'climate_watch'"
+            ).fetchone()
+        finally:
+            conn.close()
+        assert row == (
+            "historical_emissions", sha, 7, DATA_URL, "zip/csv",
+        )
+
+    def test_climate_watch_local_zip_override_skips_download(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def fail_download(**kwargs: object) -> tuple[bytes, str, bool]:
+            raise AssertionError("local zip override must not download")
+
+        monkeypatch.setattr(
+            "data_pipeline.connectors.climate_watch.fetch_with_cache",
+            fail_download,
+        )
         from data_pipeline.connectors.climate_watch import fetch_climate_watch
 
-        result = fetch_climate_watch(_config(tmp_path))
+        content = _climate_watch_zip()
+        sha = hashlib.sha256(content).hexdigest()
+        local = tmp_path / "historical_emissions.zip"
+        local.write_bytes(content)
+        config = _config(tmp_path)
+        result = fetch_climate_watch(config, local_file=local)
+        assert result.status == "success"
+        assert result.records_fetched == 7
+        assert result.checksum_sha256 == sha
+        assert result.cache_hit is False
+        assert result.source_version == "historical_emissions"
+        assert read_raw("climate_watch", tmp_path / "raw") is not None
+        conn = sqlite3.connect(str(config.metadata_db))
+        try:
+            row = conn.execute(
+                "SELECT url, format FROM source_versions "
+                "WHERE source_id = 'climate_watch'"
+            ).fetchone()
+        finally:
+            conn.close()
+        assert row == (str(local), "zip/csv")
+
+    def test_climate_watch_local_csv_override_handles_bom(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def fail_download(**kwargs: object) -> tuple[bytes, str, bool]:
+            raise AssertionError("local csv override must not download")
+
+        monkeypatch.setattr(
+            "data_pipeline.connectors.climate_watch.fetch_with_cache",
+            fail_download,
+        )
+        from data_pipeline.connectors.climate_watch import fetch_climate_watch
+
+        content = b"\xef\xbb\xbf" + _climate_watch_csv().encode("utf-8")
+        sha = hashlib.sha256(content).hexdigest()
+        local = tmp_path / "historical_emissions.csv"
+        local.write_bytes(content)
+        config = _config(tmp_path)
+        result = fetch_climate_watch(config, local_file=local)
+        assert result.status == "success"
+        assert result.records_fetched == 7
+        assert result.checksum_sha256 == sha
+        assert result.cache_hit is False
+        assert read_raw("climate_watch", tmp_path / "raw") is not None
+        conn = sqlite3.connect(str(config.metadata_db))
+        try:
+            row = conn.execute(
+                "SELECT url, format FROM source_versions "
+                "WHERE source_id = 'climate_watch'"
+            ).fetchone()
+        finally:
+            conn.close()
+        assert row == (str(local), "csv")
+
+    def test_climate_watch_missing_explicit_file_skipped(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def fail_download(**kwargs: object) -> tuple[bytes, str, bool]:
+            raise AssertionError("explicit missing local file must not download")
+
+        monkeypatch.setattr(
+            "data_pipeline.connectors.climate_watch.fetch_with_cache",
+            fail_download,
+        )
+        from data_pipeline.connectors.climate_watch import fetch_climate_watch
+
+        config = _config(tmp_path)
+        absent = tmp_path / "absent.zip"
+        result = fetch_climate_watch(config, local_file=absent)
         assert result.status == "skipped"
-        assert "manually" in (result.error_message or "")
+        assert str(absent) in (result.error_message or "")
+        directory_result = fetch_climate_watch(config, local_file=tmp_path)
+        assert directory_result.status == "skipped"
+        assert "not a regular file" in (directory_result.error_message or "")
+        assert read_raw("climate_watch", tmp_path / "raw") is None
+        assert not config.metadata_db.exists()
+
+    def test_climate_watch_download_failure_logged_and_scrubbed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def fail_cache(**kwargs: object) -> tuple[bytes, str, bool]:
+            raise requests.ConnectionError(
+                "network down https://user:pass@example.test/?api_key=secret123"
+            )
+
+        monkeypatch.setattr(
+            "data_pipeline.connectors.climate_watch.fetch_with_cache",
+            fail_cache,
+        )
+        from data_pipeline.connectors.climate_watch import (
+            DATA_URL,
+            fetch_climate_watch,
+        )
+
+        config = _config(tmp_path)
+        result = fetch_climate_watch(config)
+        assert result.status == "error"
+        msg = result.error_message or ""
+        assert DATA_URL in msg
+        assert "local_file" in msg
+        assert "secret123" not in msg
+        assert "user:pass" not in msg
+        rows = _fetch_rows(config.metadata_db)
+        assert len(rows) == 1
+        assert rows[0][0] == "climate_watch"
+        assert rows[0][1] == "error"
+        assert "secret123" not in (rows[0][2] or "")
+        assert read_raw("climate_watch", tmp_path / "raw") is None
+
+    def test_climate_watch_unreadable_local_file_logged_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        local = tmp_path / "historical_emissions.csv"
+        local.write_text(_climate_watch_csv(), encoding="utf-8")
+
+        def fail_read(self: Path) -> bytes:
+            raise OSError("permission denied")
+
+        monkeypatch.setattr(Path, "read_bytes", fail_read)
+        from data_pipeline.connectors.climate_watch import fetch_climate_watch
+
+        config = _config(tmp_path)
+        result = fetch_climate_watch(config, local_file=local)
+        assert result.status == "error"
+        assert "Could not read local Climate Watch file" in (
+            result.error_message or ""
+        )
+        assert str(local) in (result.error_message or "")
+        rows = _fetch_rows(config.metadata_db)
+        assert len(rows) == 1 and rows[0][1] == "error"
+        assert read_raw("climate_watch", tmp_path / "raw") is None
+
+    def test_climate_watch_malformed_zip_and_missing_entry_errors(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from data_pipeline.connectors.climate_watch import fetch_climate_watch
+
+        config = _config(tmp_path)
+        bad_zip = tmp_path / "bad.zip"
+        bad_zip.write_bytes(b"PK\x03\x04not-a-real-zip")
+        result = fetch_climate_watch(config, local_file=bad_zip)
+        assert result.status == "error"
+        assert "Could not parse Climate Watch data" in (
+            result.error_message or ""
+        )
+        assert "Invalid ZIP" in (result.error_message or "")
+        assert str(bad_zip) in (result.error_message or "")
+
+        missing_entry = tmp_path / "missing.csv.zip"
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("sources.csv", "Source,Property,Value\n")
+        missing_entry.write_bytes(buf.getvalue())
+        result = fetch_climate_watch(config, local_file=missing_entry)
+        assert result.status == "error"
+        assert "missing historical_emissions.csv" in (
+            result.error_message or ""
+        )
+        rows = _fetch_rows(config.metadata_db)
+        assert [r[1] for r in rows] == ["error", "error"]
+        assert read_raw("climate_watch", tmp_path / "raw") is None
+
+    def test_climate_watch_parse_validation(self) -> None:
+        from data_pipeline.connectors.climate_watch import parse_climate_watch_csv
+
+        with pytest.raises(ValueError, match="Missing required column"):
+            parse_climate_watch_csv(b"ISO,Country,2020\nUSA,US,1\n")
+        with pytest.raises(ValueError, match="No year columns"):
+            parse_climate_watch_csv(
+                (
+                    "ISO,Country,Data source,Sector,Gas,Unit\n"
+                    "USA,United States,Climate Watch,Energy,CO2,MtCO₂e\n"
+                ).encode()
+            )
+        with pytest.raises(ValueError):
+            parse_climate_watch_csv(
+                (
+                    "ISO,Country,Data source,Sector,Gas,Unit,2020\n"
+                    "USA,United States,Climate Watch,Energy,CO2,MtCO₂e,bad\n"
+                ).encode()
+            )
+
+        parsed = parse_climate_watch_csv(
+            (
+                "ISO,Country,Data source,Sector,Gas,Unit,2020,2019\n"
+                "WORLD,World,GCP,Total,All GHG,MtCO₂e,N/A,N/A\n"
+            ).encode()
+        )
+        assert parsed.empty
+        assert list(parsed.columns) == [
+            "country_code", "country", "data_source", "sector", "gas",
+            "unit", "year", "value",
+        ]
 
     def test_comtrade_success_and_empty(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
