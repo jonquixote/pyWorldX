@@ -9,18 +9,11 @@ Covers:
 
 from __future__ import annotations
 
-
 import numpy as np
 import pandas as pd
 import pytest
 
-from pyworldx.data.bridge import (
-    BridgeResult,
-    CalibrationTarget,
-    DataBridge,
-    ENTITY_TO_ENGINE_MAP,
-    NRMSD_METHOD,
-)
+from data_pipeline.alignment.map import ONTOLOGY_MAP
 from data_pipeline.connectors.world3_reference import (
     World3ReferenceConnector,
 )
@@ -28,8 +21,13 @@ from pyworldx.calibration.empirical import (
     EmpiricalCalibrationReport,
     EmpiricalCalibrationRunner,
 )
-from data_pipeline.alignment.map import ONTOLOGY_MAP
-
+from pyworldx.data.bridge import (
+    ENTITY_TO_ENGINE_MAP,
+    NRMSD_METHOD,
+    BridgeResult,
+    CalibrationTarget,
+    DataBridge,
+)
 
 # ── Helpers ──────────────────────────────────────────────────────────────
 
@@ -256,6 +254,23 @@ class TestDataBridgeLoadTargetsFromResults:
         targets = bridge.load_targets_from_results(results)
         assert len(targets) == 0
 
+    def test_skips_missing_empty_and_short_series(self):
+        bridge = DataBridge()
+
+        class FakeResult:
+            def __init__(self, series, unit="widgets"):
+                self.series = series
+                self.unit = unit
+
+        results = {
+            "population.total": FakeResult(None),
+            "gdp.current_usd": FakeResult(pd.Series(dtype=float)),
+            "land.arable_hectares": FakeResult(
+                pd.Series([1.0, np.nan], index=[2000, 2001])
+            ),
+        }
+        assert bridge.load_targets_from_results(results) == []
+
 
 try:
     import pyarrow  # noqa: F401
@@ -355,13 +370,13 @@ class TestWorld3ReferenceConnector:
     def test_fetch_all(self):
         all_data = self.connector.fetch_all()
         assert len(all_data) == 8
-        for name, series in all_data.items():
+        for series in all_data.values():
             assert isinstance(series, pd.Series)
 
     def test_fetch_all_interpolated(self):
         all_data = self.connector.fetch_all_interpolated()
         assert len(all_data) == 8
-        for name, series in all_data.items():
+        for series in all_data.values():
             assert len(series) == 201
 
     def test_get_unit(self):
@@ -572,3 +587,349 @@ class TestNRMSDComputation:
     def test_empty_arrays_return_nan(self):
         bridge = DataBridge(normalize=False)
         assert np.isnan(bridge._compute_nrmsd(np.array([]), np.array([]), "direct"))
+
+    def test_change_rate_nonfinite_changes_return_nan(self):
+        bridge = DataBridge(normalize=False)
+        model = np.array([1.0, np.nan, 2.0])
+        ref = np.array([1.0, 1.0, 2.0])
+        assert np.isnan(bridge._compute_nrmsd(model, ref, "change_rate"))
+
+    def test_change_rate_zero_mean_reference_returns_nan(self):
+        bridge = DataBridge(normalize=False)
+        model = np.array([1.0, 2.0, 3.0])
+        ref = np.array([10.0, 10.0, 10.0])
+        assert np.isnan(bridge._compute_nrmsd(model, ref, "change_rate"))
+
+    def test_direct_zero_reference_returns_nan(self):
+        bridge = DataBridge(normalize=False)
+        model = np.array([1.0, 2.0, 3.0])
+        ref = np.array([0.0, 0.0, 0.0])
+        assert np.isnan(bridge._compute_nrmsd(model, ref, "direct"))
+
+
+class TestDataBridgeLoadTargetBranches:
+    def test_column_and_filter_fallbacks(self, tmp_path, monkeypatch):
+        aligned = tmp_path / "aligned"
+        aligned.mkdir()
+        frames = {
+            # Country filter removes every row.
+            "a_b": pd.DataFrame({
+                "country_code": ["USA"],
+                "year": [2000],
+                "value": [1.0],
+            }),
+            # Missing year column.
+            "c_d": pd.DataFrame({"country_code": ["WLD"], "value": [1.0]}),
+            # No numeric value candidate besides year.
+            "e_f": pd.DataFrame({
+                "year": [2000, 2001, 2002],
+                "country_code": ["WLD"] * 3,
+                "label": ["a", "b", "c"],
+            }),
+            # Numeric value fallback, no unit column.
+            "g_h": pd.DataFrame({
+                "year": [2000, 2001, 2002],
+                "country_code": ["WLD"] * 3,
+                "population": [1.0, 2.0, 3.0],
+            }),
+            # Unit column present but all missing.
+            "i_j": pd.DataFrame({
+                "year": [2000, 2001, 2002],
+                "country_code": ["WLD"] * 3,
+                "value": [1.0, 2.0, 3.0],
+                "unit": [None, None, None],
+            }),
+            # No country_code column; unit populated.
+            "k_l": pd.DataFrame({
+                "year": [2000, 2001, 2002],
+                "value": [4.0, 5.0, 6.0],
+                "unit": ["tonnes"] * 3,
+            }),
+        }
+        from data_pipeline.storage import parquet_store
+        monkeypatch.setattr(
+            parquet_store,
+            "read_aligned",
+            lambda entity, aligned_dir: frames.get(entity),
+        )
+        entity_map = {
+            "a.b": "VA",
+            "c.d": "VC",
+            "e.f": "VE",
+            "g.h": "VG",
+            "i.j": "VI",
+            "k.l": "VK",
+        }
+        bridge = DataBridge(entity_map=entity_map)
+        targets = bridge.load_targets(aligned)
+        by_var = {t.variable_name: t for t in targets}
+        assert set(by_var) == {"VG", "VI", "VK"}
+        assert by_var["VG"].values.tolist() == [1.0, 2.0, 3.0]
+        assert by_var["VG"].unit == "unknown"
+        assert by_var["VI"].unit == "unknown"
+        assert by_var["VK"].unit == "tonnes"
+
+    def test_import_error_in_parquet_store_returns_empty(self, tmp_path, monkeypatch):
+        import builtins
+
+        aligned = tmp_path / "aligned"
+        aligned.mkdir()
+        real_import = builtins.__import__
+
+        def fake_import(name, *args, **kwargs):
+            if name.startswith("data_pipeline.storage.parquet_store"):
+                raise ModuleNotFoundError("simulated missing pipeline extras")
+            return real_import(name, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "__import__", fake_import)
+        assert DataBridge().load_targets(aligned) == []
+
+
+class TestDataBridgeCompareBranches:
+    def test_nonfinite_nrmsd_is_excluded_from_composite(self):
+        bridge = DataBridge(normalize=False)
+        years = np.array([1990, 2000, 2010])
+        bad = _make_target(
+            name="ZERO", years=years, values=np.zeros(len(years))
+        )
+        good = _make_target(
+            name="POP", years=years, values=np.ones(len(years))
+        )
+        time = years.astype(float)
+        result = bridge.compare(
+            [bad, good],
+            {"ZERO": np.ones(len(years)), "POP": np.ones(len(years))},
+            time,
+        )
+        assert result.n_targets == 1
+        assert "ZERO" not in result.per_variable_nrmsd
+        assert "ZERO" not in result.coverage
+        assert "POP" in result.per_variable_nrmsd
+
+    def test_normalization_handles_zero_reference_values(self):
+        bridge = DataBridge(reference_year=2000, normalize=True)
+        years = np.array([1990, 2000, 2010])
+        zeros = np.zeros(len(years))
+        target = _make_target(name="POP", years=years, values=zeros)
+        result = bridge.compare(
+            [target], {"POP": zeros}, years.astype(float)
+        )
+        # Zero refs are replaced with 1.0, avoiding division by zero.
+        assert result.n_targets == 0
+        assert np.isnan(result.composite_nrmsd)
+
+    def test_validation_score_engine_error_returns_empty_result(self):
+        bridge = DataBridge(normalize=False)
+        target = _make_target()
+
+        def failing_engine(params):
+            raise RuntimeError("boom")
+
+        result = bridge.calculate_validation_score(
+            [target], failing_engine, {}, validate_start=1950, validate_end=2000
+        )
+        assert result.n_targets == 0
+        assert result.per_variable_nrmsd == {}
+        assert np.isnan(result.composite_nrmsd)
+
+
+class TestEmpiricalCalibrationRunnerBranches:
+    def test_validate_against_reference_engine_error_returns_none(self, tmp_path):
+        runner = EmpiricalCalibrationRunner(
+            aligned_dir=tmp_path,
+            reference_connector=World3ReferenceConnector(),
+        )
+
+        def failing_engine(params):
+            raise RuntimeError("boom")
+
+        assert runner.validate_against_reference(failing_engine, {}) is None
+
+    def test_load_usgs_targets_import_error_returns_empty(self, tmp_path, monkeypatch):
+        import sys
+
+        monkeypatch.setitem(sys.modules, "data_pipeline.connectors.usgs", None)
+        runner = EmpiricalCalibrationRunner(aligned_dir=tmp_path)
+        assert runner.load_usgs_targets() == []
+
+    def test_cross_validate_usgs_engine_error_returns_none(self, tmp_path, monkeypatch):
+        runner = EmpiricalCalibrationRunner(aligned_dir=tmp_path)
+        target = _make_target(
+            name="resource_extraction_index",
+            years=np.array([2000, 2001, 2002]),
+            values=np.array([1.0, 2.0, 3.0]),
+        )
+        monkeypatch.setattr(runner, "load_usgs_targets", lambda weight=0.5: [target])
+
+        def failing_engine(params):
+            raise RuntimeError("boom")
+
+        assert runner.cross_validate_usgs(failing_engine, {}) is None
+
+    def test_run_records_reference_and_handles_no_calibration(
+        self, tmp_path, monkeypatch
+    ):
+        import pyworldx.calibration.empirical as emp_module
+        from pyworldx.calibration.parameters import ParameterRegistry
+        from pyworldx.calibration.pipeline import PipelineReport
+
+        runner = EmpiricalCalibrationRunner(
+            aligned_dir=tmp_path,
+            reference_connector=World3ReferenceConnector(),
+            normalize=False,
+        )
+        target = _make_target(
+            years=np.array([1950, 1970, 2000]),
+            values=np.array([1.0, 2.0, 3.0]),
+        )
+        monkeypatch.setattr(runner, "load_targets", lambda weights=None: [target])
+        monkeypatch.setattr(runner, "load_usgs_targets", lambda weight=0.5: [])
+        monkeypatch.setattr(
+            emp_module, "run_calibration_pipeline", lambda **kwargs: PipelineReport()
+        )
+
+        def engine(params):
+            time = np.arange(1900, 2101, dtype=float)
+            return {"POP": np.linspace(1.0, 3.0, len(time))}, time
+
+        report = runner.run(ParameterRegistry(), engine)
+        assert report.reference_result is not None
+        assert report.empirical_targets_loaded == 1
+        assert report.pipeline_report is not None
+        assert report.pipeline_report.calibration is None
+        assert report.calibrated_parameters == {}
+
+    def test_run_without_cross_val_config_skips_validation(
+        self, tmp_path, monkeypatch
+    ):
+        import pyworldx.calibration.empirical as emp_module
+        from pyworldx.calibration.metrics import (
+            CalibrationResult,
+            CrossValidationConfig,
+        )
+        from pyworldx.calibration.parameters import ParameterRegistry
+        from pyworldx.calibration.pipeline import PipelineReport
+
+        runner = EmpiricalCalibrationRunner(aligned_dir=tmp_path)
+        target = _make_target(
+            years=np.array([1950, 1970, 2000]),
+            values=np.array([1.0, 2.0, 3.0]),
+        )
+        stub_pipeline = PipelineReport(
+            calibration=CalibrationResult(
+                parameters={"p": 1.0},
+                nrmsd_scores={},
+                total_nrmsd=0.5,
+                train_config=CrossValidationConfig(),
+                iterations=1,
+                converged=True,
+            )
+        )
+        monkeypatch.setattr(runner, "load_targets", lambda weights=None: [target])
+        monkeypatch.setattr(runner, "load_usgs_targets", lambda weight=0.5: [])
+        monkeypatch.setattr(
+            emp_module, "run_calibration_pipeline", lambda **kwargs: stub_pipeline
+        )
+
+        def engine(params):
+            time = np.arange(1900, 2101, dtype=float)
+            return {"POP": np.linspace(1.0, 3.0, len(time))}, time
+
+        report = runner.run(ParameterRegistry(), engine)
+        assert report.calibrated_parameters == {"p": 1.0}
+        assert report.empirical_result is not None
+        assert report.validation_nrmsd is None
+
+    def test_run_swallows_post_calibration_error_and_skips_overfit(
+        self, tmp_path, monkeypatch
+    ):
+        import pyworldx.calibration.empirical as emp_module
+        from pyworldx.calibration.metrics import (
+            CalibrationResult,
+            CrossValidationConfig,
+        )
+        from pyworldx.calibration.parameters import ParameterRegistry
+        from pyworldx.calibration.pipeline import PipelineReport
+
+        cv = CrossValidationConfig(
+            train_start=1970,
+            train_end=2009,
+            validate_start=2010,
+            validate_end=2023,
+        )
+        stub_pipeline = PipelineReport(
+            calibration=CalibrationResult(
+                parameters={"p": 1.0},
+                nrmsd_scores={},
+                total_nrmsd=0.5,
+                train_config=cv,
+                iterations=1,
+                converged=True,
+            )
+        )
+        runner = EmpiricalCalibrationRunner(aligned_dir=tmp_path)
+        target = _make_target(
+            years=np.arange(1970, 2024),
+            values=np.ones(54),
+        )
+        monkeypatch.setattr(runner, "load_targets", lambda weights=None: [target])
+        monkeypatch.setattr(runner, "load_usgs_targets", lambda weight=0.5: [])
+        monkeypatch.setattr(
+            emp_module, "run_calibration_pipeline", lambda **kwargs: stub_pipeline
+        )
+
+        def failing_engine(params):
+            raise RuntimeError("boom")
+
+        report = runner.run(
+            ParameterRegistry(), failing_engine, cross_val_config=cv
+        )
+        assert report.empirical_result is None
+        assert report.validation_nrmsd is not None
+        assert np.isnan(report.validation_nrmsd)
+        assert report.overfit_flagged is False
+
+    @pytest.mark.parametrize("usgs_outcome", ["result", "none"])
+    def test_run_handles_usgs_cross_validation_outcomes(
+        self, tmp_path, monkeypatch, usgs_outcome
+    ):
+        import pyworldx.calibration.empirical as emp_module
+        from pyworldx.calibration.parameters import ParameterRegistry
+        from pyworldx.calibration.pipeline import PipelineReport
+
+        runner = EmpiricalCalibrationRunner(aligned_dir=tmp_path)
+        target = _make_target(
+            years=np.array([1950, 1970, 2000]),
+            values=np.array([1.0, 2.0, 3.0]),
+        )
+        usgs_target = _make_target(
+            name="resource_extraction_index",
+            years=np.array([2000, 2001, 2002]),
+            values=np.array([1.0, 2.0, 3.0]),
+        )
+        bridge_result = BridgeResult(
+            per_variable_nrmsd={"resource_extraction_index": 0.1},
+            composite_nrmsd=0.1,
+            n_targets=1,
+            coverage={"resource_extraction_index": (2000, 2002)},
+        )
+        monkeypatch.setattr(runner, "load_targets", lambda weights=None: [target])
+        monkeypatch.setattr(
+            runner, "load_usgs_targets", lambda weight=0.5: [usgs_target]
+        )
+        monkeypatch.setattr(
+            emp_module, "run_calibration_pipeline", lambda **kwargs: PipelineReport()
+        )
+        monkeypatch.setattr(
+            runner,
+            "cross_validate_usgs",
+            lambda *args, **kwargs: (
+                bridge_result if usgs_outcome == "result" else None
+            ),
+        )
+        report = runner.run(ParameterRegistry(), _trivial_engine)
+        assert report.usgs_targets_loaded == 1
+        if usgs_outcome == "result":
+            assert report.usgs_result is bridge_result
+        else:
+            assert report.usgs_result is None
