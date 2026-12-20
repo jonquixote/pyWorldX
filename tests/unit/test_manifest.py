@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import subprocess
+
 from pyworldx.observability.manifest import (
     RunManifest,
+    _get_git_commit,
     build_manifest,
     finalize_manifest,
 )
@@ -51,3 +54,40 @@ class TestRunManifest:
         sectors = [ResourceSector(), IndustrySector(), PollutionSector()]
         m = build_manifest(sectors=sectors)
         assert "resources" in m.sector_versions
+
+    def test_get_git_commit_success(self, monkeypatch) -> None:
+        class _Result:
+            returncode = 0
+            stdout = "abcdef1234567890\n"
+
+        def fake_run(*args, **kwargs):
+            return _Result()
+
+        monkeypatch.setattr(subprocess, "run", fake_run)
+        assert _get_git_commit() == "abcdef123456"
+
+    def test_get_git_commit_failure_returns_unknown(self, monkeypatch) -> None:
+        class _Result:
+            returncode = 128
+            stdout = ""
+
+        monkeypatch.setattr(subprocess, "run", lambda *a, **k: _Result())
+        assert _get_git_commit() == "unknown"
+
+        def raise_timeout(*args, **kwargs):
+            raise subprocess.TimeoutExpired(cmd="git", timeout=5)
+
+        monkeypatch.setattr(subprocess, "run", raise_timeout)
+        assert _get_git_commit() == "unknown"
+
+    def test_finalize_manifest_invalid_started_at_resets_wall_clock(self) -> None:
+        m = RunManifest(started_at="not-an-iso-timestamp")
+        finalize_manifest(m)
+        assert m.completed_at != ""
+        assert m.wall_clock_seconds == 0.0
+
+    def test_finalize_manifest_empty_started_at_leaves_wall_clock_zero(self) -> None:
+        m = RunManifest(started_at="")
+        finalize_manifest(m)
+        assert m.completed_at != ""
+        assert m.wall_clock_seconds == 0.0

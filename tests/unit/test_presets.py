@@ -12,6 +12,9 @@ from __future__ import annotations
 
 import pytest
 
+from pyworldx.calibration.parameters import (
+    build_world3_parameter_registry,
+)
 from pyworldx.presets import (
     NEBEL_2024,
     PRESETS,
@@ -21,11 +24,7 @@ from pyworldx.presets import (
     list_presets,
     register_preset,
 )
-from pyworldx.calibration.parameters import (
-    build_world3_parameter_registry,
-)
 from pyworldx.scenarios.scenario import Scenario
-
 
 # ═══════════════════════════════════════════════════════════════════════
 # ModelPreset dataclass
@@ -179,6 +178,23 @@ class TestPresetRegistryIntegration:
                 assert lo <= value <= hi, (
                     f"Nebel override {param}={value} outside bounds ({lo}, {hi})"
                 )
+
+    def test_apply_to_registry_logs_validation_warnings(self, caplog):
+        reg = build_world3_parameter_registry()
+        preset = ModelPreset(
+            name="out_of_bounds",
+            description="Invalid preset for warning test",
+            parameter_overrides={
+                "capital.alic": -1.0,
+                "not.a.parameter": 3.0,
+            },
+        )
+        with caplog.at_level("WARNING"):
+            params = preset.apply_to_registry(reg)
+        # Both warning branches are emitted; unknown keys are ignored.
+        assert any("outside bounds" in rec.message for rec in caplog.records)
+        assert any("Unknown parameter" in rec.message for rec in caplog.records)
+        assert "not.a.parameter" not in params
 
 
 # ═══════════════════════════════════════════════════════════════════════

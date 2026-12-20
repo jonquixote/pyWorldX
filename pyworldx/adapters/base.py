@@ -7,8 +7,9 @@ provenance annotation, and state-dependent disaggregation.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable, Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 
 class AdapterError(Exception):
@@ -62,9 +63,16 @@ class BaseAdapter(Protocol):
     name: str
     version: str
 
-    def translate_name(self, source_name: str) -> str: ...
+    def translate_name(self, source_name: str) -> str:
+        """Translate a source variable name to an ontology name."""
+
     def convert_units(
         self, value: float, source_unit: str, target_unit: str
-    ) -> float: ...
-    def get_mappings(self) -> list[VariableMapping]: ...
-    def validate(self) -> list[str]: ...
+    ) -> float:
+        """Convert a value between source and target units."""
+
+    def get_mappings(self) -> list[VariableMapping]:
+        """Return variable mappings declared by this adapter."""
+
+    def validate(self) -> list[str]:
+        """Return a list of validation issue messages."""
