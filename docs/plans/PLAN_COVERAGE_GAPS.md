@@ -145,6 +145,52 @@ Completed on `agent/runner-coverage` after PR #13 (scenarios v2 steps
   these levels still awaits the py3.12 CI coverage verification noted
   in step 7.
 
+## Batch 2 (2026-12-19)
+
+Focused coverage hardening on the lowest remaining pyworldx modules
+after step 6, on `agent/coverage-batch2`:
+
+- **Targets closed to 100% lines + branches:**
+  - `adapters/base.py` — `VariableMapping.get_weights` validation and
+    protocol conformance; converted protocol stubs to docstrings.
+  - `adapters/wiliam_adapter.py` — identity unit conversion and
+    `substep_ratio` validation.
+  - `presets.py` — out-of-bounds and unknown-parameter warning paths.
+  - `data/transforms/gap_fill.py` — forward/backward fill, drop, and
+    unknown-method paths.
+  - `data/connectors/csv_connector.py` — parquet reads and first-two-
+    column CSV fallback.
+  - `observability/manifest.py` — git commit failure/timeout and empty/
+    invalid `started_at` handling.
+  - `forecasting/ensemble.py` — lognormal and truncated-normal fallback,
+    unknown distribution, Sobol groups/import/missing-output branches,
+    threshold ops and bounds, default engine kwargs, initial-condition
+    sampling.
+  - `data/bridge.py` — aligned column/filter/unit fallbacks, import
+    error, missing/short result series, NaN NRMSD exclusion, zero
+    reference normalization, validation engine errors.
+  - `calibration/empirical.py` — reference/USGS engine errors, USGS
+    import fallback, reference result wiring, validation skip/NaN
+    branches, USGS outcome branches.
+  - `core/engine.py` — FULL trace emission and equation-source fallback,
+    strict/non-strict bootstrap errors in sub-stepped passes, and
+    sub-stepped-only loop skips.
+- **New test file:** `tests/unit/test_engine_coverage.py` (6 tests).
+- **Suite:** **1582 passed, 1 skipped, 20 deselected**.
+- **Metrics (offline default suite, Python 3.14):** lines/statements
+  **99.09% (4776/4820)**; branches **96.48% (1125/1166)**; functions
+  **94.25%**; combined **98.58%**. `scripts/check_coverage.py` passes.
+- **Remaining gaps:** 44 lines / 41 branches across 18 modules, lowest
+  by lines: `data/connectors/base.py` (90.91%),
+  `validation/world3_reference.py` (92.65%),
+  `core/balance.py` (93.48%), `adapters/world3_adapter.py` (93.62%),
+  `sectors/wiliam/economy.py` (93.75%),
+  `observability/tracing.py` (94.12%), `scenarios/scenario.py`
+  (95.33%), `sectors/seir.py` (95.45%). All target modules listed
+  above are 100% lines + branches.
+- **Ratchet status:** `.coverage-thresholds.json` unchanged at
+  95/88/90/93; raising floors still awaits py3.12 CI verification.
+
 ## Files touched (expected)
 
 - Tests: `tests/unit/test_quantities.py` (extended),
