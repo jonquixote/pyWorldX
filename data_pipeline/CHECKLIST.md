@@ -85,7 +85,7 @@ Updated: April 10, 2026 (local work, not pushed to GitHub).
 | # | Source | Connector | Notes |
 |---|---|---|---|
 | 43 | UN Comtrade | `un_comtrade.py` | Auth required, tested ✅ |
-| 44 | Climate Watch | `climate_watch.py` | API DNS failure, tested ✅ |
+| 44 | Climate Watch | `climate_watch.py` | Raw-only auto-download ZIP → long parquet (license metadata flagged; local file override), tested ✅ |
 | 45 | Berkeley Earth | `berkeley_earth.py` | Auto-download from GCS (CC BY-NC 4.0; local file override), tested ✅ |
 
 ---

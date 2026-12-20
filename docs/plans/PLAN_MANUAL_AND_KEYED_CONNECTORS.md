@@ -1,12 +1,15 @@
 # Plan: manual-only and keyed connectors (Comtrade, Climate Watch, Berkeley, NASA, EIA)
 
-**Status: PARTIAL — item 1 (Comtrade key) implemented; item 2 (Climate
-Watch) and item 4 (NASA Earthdata) spikes complete 2026-12-18 with
-recorded decisions, not yet implemented; item 3 (Berkeley Earth)
-endpoints/parser verified, implementation next on `agent/berkeley-gcs`;
-item 5 (EIA facets) ready to implement. Item 1 was ready; items 2–4
-were spike-gated decisions, now resolved in the appendices below (item
-4 implementation remains blocked on owner samples/extraction spec).
+**Status: ITEMS 1–3 IMPLEMENTED. Item 1 (Comtrade key header) merged;
+with-key range/cap spike remains open pending an owner-provisioned key.
+Item 2 (Climate Watch) implemented 2026-12-19 on `agent/climate-watch`
+(auto-download + in-memory melt to raw long form, raw-only; license
+metadata inconsistency flagged for owner/legal; local-file override).
+Item 3 (Berkeley Earth) merged. Item 5 (EIA facets) encoding verified
+but implementation waits on the owner scope decision (name a facet use
+case or downgrade to pin + comment fix only). Item 4 (NASA Earthdata)
+remains blocked on owner real samples/extraction specs and the netCDF4
+dependency decision.
 Revised after independent plan review (2026-12-15).**
 
 ## 1. UN Comtrade — API key via header (ready, small)
@@ -374,6 +377,42 @@ saved under `/tmp/opencode/cw_spike/`.
   Existing manual-helper tests to touch: `test_connectors_offline.py:675-679`,
   `test_remaining_connectors_final.py:24,72-87`, `test_connectors.py:180-183`.
   No project dependencies added (stdlib `zipfile`/`io` suffice).
+
+### Implementation record (2026-12-19, branch `agent/climate-watch`)
+
+Implemented in commit `6dc2ab6`; full offline suite **1531 passed, 1
+skipped, 20 deselected**; strict mypy clean for `data_pipeline/` (105
+source files); `data_pipeline/connectors/climate_watch.py` at 100% line
+and branch coverage (8/8 branches). Live network test
+`test_remaining_connectors_final.py::TestManualConnectors::test_climate_watch_auto_download`
+passed (22.7 s fresh download + parse, records >= 1,000,000).
+
+- `fetch_climate_watch(config, local_file=None)` downloads
+  `historical_emissions.zip` via `fetch_with_cache` with a 180 s
+  timeout (endpoint ~22 s server-side), unzips `historical_emissions.csv`
+  in memory, and melts descending year columns into raw long form.
+- Raw output columns: `country_code`, `country`, `data_source`,
+  `sector`, `gas`, `unit`, `year` (int), `value` (float), `source_id`,
+  `fetched_at`. Literal `N/A` cells are dropped (absence = missing);
+  negative values, `WORLD`, `USA.GA`, and both Georgia rows are
+  preserved; country codes stay strings.
+- Local overrides accept a ZIP or an extracted CSV (UTF-8 BOM handled).
+  An explicit missing/directory path returns `skipped` naming the exact
+  path without falling through to network. Download/read/parse failures
+  return `error`, log to `fetch_log`, and scrub secrets; parse errors
+  include malformed ZIPs and missing `historical_emissions.csv`.
+- Provenance: `record_source_version` writes version
+  `historical_emissions`, checksum, record count, source URL
+  (download URL or local path), and format `zip/csv` for ZIPs or `csv`
+  for an extracted local CSV.
+- Scope stays raw-only: no normalizer/alignment entry, so
+  `run_transform_chain("climate_watch", ...)` returns `[]`.
+- **Owner/legal flag:** `sources.csv` license metadata is inconsistent
+  — `Summary of License` states Creative Commons
+  Attribution-NonCommercial 4.0 International (CC BY-NC 4.0) while
+  `Link to License or Terms of Service` points to CC BY 4.0. Both are
+  recorded in the connector docstring and this plan; legal reuse terms
+  need owner confirmation.
 
 ---
 
