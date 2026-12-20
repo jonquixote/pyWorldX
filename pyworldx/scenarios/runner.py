@@ -16,7 +16,7 @@ import numpy as np
 from pyworldx.core.engine import StockApplier
 from pyworldx.core.quantities import Quantity
 from pyworldx.core.result import RunResult
-from pyworldx.scenarios.scenario import Scenario
+from pyworldx.scenarios.scenario import PolicyEvent, Scenario
 
 
 @dataclass
@@ -45,9 +45,49 @@ class ScenarioSuiteResult:
         return len(self.failed)
 
 
+class PolicyApplier:
+    """Anchored parameter-policy applier exposing its target names."""
+
+    policy_targets: frozenset[str]
+
+    def __init__(self, parameter_events: list[PolicyEvent]) -> None:
+        self.policy_targets = frozenset(
+            event.target for event in parameter_events
+        )
+        self._parameter_events = parameter_events
+        self._baselines: dict[str, float] | None = None
+
+    def __call__(
+        self, values: dict[str, float], t: float
+    ) -> dict[str, float]:
+        if self._baselines is None:
+            baselines: dict[str, float] = {}
+            for event in self._parameter_events:
+                if (
+                    event.target in values
+                    and event.target not in baselines
+                ):
+                    baselines[event.target] = values[event.target]
+            self._baselines = baselines
+        baselines = self._baselines
+
+        result = dict(values)
+        offsets: dict[str, float] = {}
+        for event in self._parameter_events:
+            baseline = baselines.get(event.target)
+            if baseline is None:
+                continue
+            offsets[event.target] = offsets.get(event.target, 0.0) + (
+                event.apply(baseline, t) - baseline
+            )
+        for target, offset in offsets.items():
+            result[target] = baselines[target] + offset
+        return result
+
+
 def build_policy_applier(
     scenario: Scenario,
-) -> Callable[[dict[str, float], float], dict[str, float]] | None:
+) -> PolicyApplier | None:
     """Build an anchored policy applier from a Scenario's policy events.
 
     Parameter events are evaluated against a per-run baseline captured on
@@ -63,34 +103,7 @@ def build_policy_applier(
     ]
     if not parameter_events:
         return None
-
-    baselines: dict[str, float] | None = None
-
-    def applier(values: dict[str, float], t: float) -> dict[str, float]:
-        nonlocal baselines
-        if baselines is None:
-            baselines = {}
-            for event in parameter_events:
-                if (
-                    event.target in values
-                    and event.target not in baselines
-                ):
-                    baselines[event.target] = values[event.target]
-        result = dict(values)
-        offsets: dict[str, float] = {}
-        for event in parameter_events:
-            baseline = baselines.get(event.target)
-            if baseline is None:
-                continue
-            offsets[event.target] = offsets.get(event.target, 0.0) + (
-                event.apply(baseline, t) - baseline
-            )
-        for target, offset in offsets.items():
-            result[target] = baselines[target] + offset
-        return result
-
-    applier.policy_targets = frozenset(event.target for event in parameter_events)
-    return applier
+    return PolicyApplier(parameter_events)
 
 
 def build_stock_applier(scenario: Scenario) -> StockApplier | None:

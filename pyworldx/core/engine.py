@@ -232,8 +232,8 @@ class Engine:
                         applied_stock_event_indices,
                     )
                 )
-                for record in stock_records:
-                    target = record["target"]
+                for stock_record in stock_records:
+                    target = stock_record["target"]
                     shared[target] = all_stocks[target]
                 manifest.stock_events.extend(stock_records)
 
