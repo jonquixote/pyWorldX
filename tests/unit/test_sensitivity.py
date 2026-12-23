@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import numpy as np
+
+from pyworldx.calibration import sensitivity
 from pyworldx.calibration.parameters import (
     IdentifiabilityRisk,
     ParameterEntry,
@@ -60,6 +63,42 @@ class TestMorrisScreening:
         assert "a" in influential
         assert len(influential) <= 3
 
+    def test_get_influential_above_one_returns_all(self) -> None:
+        reg = _make_registry()
+        result = run_morris_screening(
+            _quadratic_objective, reg, n_trajectories=2
+        )
+        assert result.get_influential(threshold_fraction=2.0) == result.ranking
+
+    def test_upper_boundary_perturbation_falls_back_downward(
+        self, monkeypatch
+    ) -> None:
+        class FixedRandom:
+            def random(self, size: int) -> np.ndarray:
+                return np.ones(size)
+
+        class FakeRandomNamespace:
+            def default_rng(self, seed: int) -> FixedRandom:
+                return FixedRandom()
+
+        class FakeNumpy:
+            random = FakeRandomNamespace()
+
+            def __getattr__(self, name: str) -> object:
+                return getattr(np, name)
+
+        monkeypatch.setattr(sensitivity, "np", FakeNumpy())
+        reg = _make_registry()
+        result = run_morris_screening(
+            lambda p: p["a"],
+            reg,
+            parameter_names=["a"],
+            n_trajectories=1,
+            n_levels=2,
+            seed=0,
+        )
+        assert result.mu_star["a"] == 2.0
+
 
 class TestSobolAnalysis:
     def test_runs_and_returns_result(self) -> None:
@@ -81,6 +120,48 @@ class TestSobolAnalysis:
         )
         dominant = result.get_dominant_parameters(st_threshold=0.05)
         assert "a" in dominant
+
+    def test_bootstrap_zero_variance_sample_skipped(
+        self, monkeypatch
+    ) -> None:
+        class FixedSobolRandom:
+            def __init__(self) -> None:
+                self._random_calls = 0
+
+            def random(self, shape: tuple[int, int]) -> np.ndarray:
+                self._random_calls += 1
+                if self._random_calls == 1:
+                    return np.array([[0.0], [1.0]])
+                return np.array([[0.0], [0.0]])
+
+            def integers(
+                self, low: int, high: int, size: int
+            ) -> np.ndarray:
+                return np.zeros(size, dtype=int)
+
+        class FakeRandomNamespace:
+            def default_rng(self, seed: int) -> FixedSobolRandom:
+                return FixedSobolRandom()
+
+        class FakeNumpy:
+            random = FakeRandomNamespace()
+
+            def __getattr__(self, name: str) -> object:
+                return getattr(np, name)
+
+        monkeypatch.setattr(sensitivity, "np", FakeNumpy())
+        reg = _make_registry()
+        result = run_sobol_analysis(
+            lambda p: p["a"],
+            reg,
+            parameter_names=["a"],
+            n_samples=2,
+            seed=0,
+        )
+        assert result.s1["a"] == 0.0
+        assert result.st["a"] > 0.0
+        assert result.s1_conf["a"] == 0.0
+        assert result.st_conf["a"] == 0.0
 
 
 class TestProfileLikelihood:
@@ -114,3 +195,4 @@ class TestProfileLikelihood:
         # 'a' has strong curvature — should be identifiable
         assert report.results[0].classification == "identifiable"
         assert report.total_evaluations == 10
+        assert report.get_identifiable() == ["a"]

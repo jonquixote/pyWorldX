@@ -98,6 +98,15 @@ class TestParameterRegistry:
         assert len(risky) == 1
         assert risky[0].name == "risky"
 
+    def test_get_scenario_mutable(self) -> None:
+        reg = ParameterRegistry()
+        reg.register(ParameterEntry("mutable", 1.0, (0.0, 2.0), "m", "s1"))
+        reg.register(ParameterEntry(
+            "fixed", 1.0, (0.0, 2.0), "m", "s1",
+            scenario_mutable=False,
+        ))
+        assert [e.name for e in reg.get_scenario_mutable()] == ["mutable"]
+
     def test_validate_overrides(self) -> None:
         reg = ParameterRegistry()
         reg.register(ParameterEntry("a", 1.0, (0.0, 2.0), "m", "s1"))
