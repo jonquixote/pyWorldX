@@ -87,6 +87,7 @@ class TestCSVConnector:
             connector.fetch("nonexistent")
 
     def test_fetch_parquet_file(self, tmp_path) -> None:
+        pytest.importorskip("pyarrow")
         df = pd.DataFrame({"year": [2000, 2001], "value": [4.0, 5.0]})
         df.to_parquet(tmp_path / "series.parquet")
         connector = CSVConnector(

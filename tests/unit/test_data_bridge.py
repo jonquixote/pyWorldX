@@ -608,6 +608,7 @@ class TestNRMSDComputation:
 
 
 class TestDataBridgeLoadTargetBranches:
+    @pytest.mark.skipif(not _HAS_DUCKDB, reason="duckdb required for pipeline store")
     def test_column_and_filter_fallbacks(self, tmp_path, monkeypatch):
         aligned = tmp_path / "aligned"
         aligned.mkdir()
