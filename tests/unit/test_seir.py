@@ -199,16 +199,16 @@ class TestSEIRModule:
 class TestSEIRCapitalCoupling:
     def test_seir_labor_mult_propagates(self) -> None:
         """SEIR labor_force_multiplier is readable by Capital sector."""
-        from pyworldx.sectors.population import PopulationSector
-        from pyworldx.sectors.capital import CapitalSector
         from pyworldx.sectors.agriculture import AgricultureSector
-        from pyworldx.sectors.resources import ResourcesSector
-        from pyworldx.sectors.pollution import PollutionSector
-        from pyworldx.sectors.welfare import WelfareSector
-        from pyworldx.sectors.human_capital import HumanCapitalSector
-        from pyworldx.sectors.ecosystem_services import EcosystemServicesSector
+        from pyworldx.sectors.capital import CapitalSector
         from pyworldx.sectors.climate import ClimateSector
+        from pyworldx.sectors.ecosystem_services import EcosystemServicesSector
+        from pyworldx.sectors.human_capital import HumanCapitalSector
         from pyworldx.sectors.phosphorus import PhosphorusSector
+        from pyworldx.sectors.pollution import PollutionSector
+        from pyworldx.sectors.population import PopulationSector
+        from pyworldx.sectors.resources import ResourcesSector
+        from pyworldx.sectors.welfare import WelfareSector
 
         base_sectors = [
             PopulationSector(),
@@ -246,3 +246,30 @@ class TestSEIRCapitalCoupling:
         assert lfm[0] >= 0.99, (
             f"LFM should be near 1.0 initially, got {lfm[0]:.4f}"
         )
+
+
+def test_zero_compartment_derivatives_clamped() -> None:
+    """Negative derivatives at empty compartments clamp to zero."""
+    s = SEIRModule()
+    ctx = _make_ctx()
+    labels = ["C1_0_14", "C2_15_44", "C3_45_64", "C4_65_plus"]
+    stocks = {}
+    for label in labels:
+        value = 100.0 if label == "C1_0_14" else 0.0
+        for compartment in ("S", "E", "I", "R"):
+            stocks[f"{compartment}_{label}"] = Quantity(value, "persons")
+    inputs = {
+        "temperature_anomaly": Quantity(0.0, "deg_C_anomaly"),
+        "P1": Quantity(1.0e9, "persons"),
+        "P2": Quantity(1.0e9, "persons"),
+        "P3": Quantity(1.0e9, "persons"),
+        "P4": Quantity(1.0e9, "persons"),
+        "birth_rate": Quantity(0.0, "per_year"),
+        "death_rate": Quantity(0.0, "per_year"),
+        "mat1": Quantity(-1.0, "persons_per_year"),
+    }
+    out = s.compute(0.0, stocks, inputs, ctx)
+    assert out["d_S_C2_15_44"].magnitude == 0.0
+    assert out["d_E_C2_15_44"].magnitude == 0.0
+    assert out["d_I_C2_15_44"].magnitude == 0.0
+    assert out["d_R_C2_15_44"].magnitude == 0.0

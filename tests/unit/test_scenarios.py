@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import pytest
+
 from pyworldx.scenarios.scenario import (
     BUILTIN_SCENARIOS,
     PolicyEvent,
     PolicyShape,
     Scenario,
+    apply_parameter_overrides,
     baseline_world3,
 )
 
@@ -51,6 +54,19 @@ class TestPolicyEvent:
         )
         assert pe.apply(100.0, 50.0) == 150.0
 
+    def test_custom_without_fn_returns_baseline(self) -> None:
+        pe = PolicyEvent("x", PolicyShape.CUSTOM, t_start=0.0)
+        assert pe.apply(100.0, 50.0) == 100.0
+
+    def test_invalid_target_kind_raises(self) -> None:
+        with pytest.raises(ValueError, match="target_kind must be"):
+            PolicyEvent(
+                "x",
+                PolicyShape.STEP,
+                t_start=0.0,
+                target_kind="bogus",  # type: ignore[arg-type]
+            )
+
 
 class TestScenario:
     def test_baseline(self) -> None:
@@ -71,6 +87,45 @@ class TestScenario:
         result = s.apply_policies({"x": 100.0, "y": 200.0}, t=60.0)
         assert result["x"] == 110.0
         assert result["y"] == 200.0
+
+    def test_apply_policies_skips_stock_and_unknown_targets(self) -> None:
+        s = Scenario(
+            name="test",
+            description="test",
+            start_year=1900,
+            end_year=2100,
+            policy_events=[
+                PolicyEvent(
+                    "stock_var",
+                    PolicyShape.STEP,
+                    t_start=0.0,
+                    magnitude=0.5,
+                    target_kind="stock",
+                ),
+                PolicyEvent(
+                    "missing",
+                    PolicyShape.STEP,
+                    t_start=0.0,
+                    magnitude=10.0,
+                ),
+            ],
+        )
+        assert s.apply_policies({"x": 100.0}, t=1.0) == {"x": 100.0}
+
+    def test_apply_parameter_overrides_skips_missing_attribute(self) -> None:
+        class Sector:
+            name = "sector"
+
+        scenario = Scenario(
+            name="test",
+            description="test",
+            start_year=1900,
+            end_year=2100,
+            parameter_overrides={"sector.missing": 1.0},
+        )
+        sector = Sector()
+        apply_parameter_overrides(scenario, [sector])
+        assert not hasattr(sector, "missing")
 
     def test_builtin_scenarios(self) -> None:
         assert len(BUILTIN_SCENARIOS) >= 5
