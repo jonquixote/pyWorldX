@@ -191,6 +191,47 @@ after step 6, on `agent/coverage-batch2`:
 - **Ratchet status:** `.coverage-thresholds.json` unchanged at
   95/88/90/93; raising floors still awaits py3.12 CI verification.
 
+## Batch 3 (2026-12-22)
+
+Final coverage hardening on the remaining pyworldx modules after batch 2,
+on `agent/coverage-batch3` off `main` (`411ec04`):
+
+- **Code cleanups:** converted the two remaining protocol stubs in
+  `data/connectors/base.py` to docstring-only bodies (matching
+  `adapters/base.py` and `sectors/base.py`); removed the unreachable
+  zero-floor clamp in `sectors/human_capital.py` (education rate is
+  non-negative, so `dH < 0` at `H <= 0` cannot occur); simplified the
+  `CUSTOM` policy fallback condition in `scenarios/scenario.py` to drop
+  a structurally unreachable branch.
+- **Tests:** covered core graph cycle/ordering edge cases, balance
+  invalid groups and missing stocks, loop output deduplication,
+  stochastic stream reuse, registrar full-supply allocation, tracing
+  raw/scalar upstream and SUMMARY/ref lookups, calibration Nelder-Mead
+  shrink, Morris boundary fallback and Sobol zero-variance bootstrap,
+  sensitivity identifiability helpers, metrics no-overlap error,
+  parameter scenario mutability, World3 reference default config and
+  empty overlap, SEIR empty-compartment derivative clamps, registry
+  `d_` skip/foreign-owner warning/`all_variables`, WILIAM and adaptive
+  declarations/hints, World3 adapter conversion/validation, scenario
+  validation and policy fallbacks, phosphorus PRR/SOC clamps, ecosystem
+  ESP ceiling clamp, and `Quantity.__repr__`.
+- **Suite:** **1617 passed, 1 skipped, 20 deselected** (up from 1582
+  passed after batch 2).
+- **Metrics (offline default suite, Python 3.14.4 and Python 3.12.16
+  locked stack with coverage 7.18.0):** lines/statements **100.00%
+  (4815/4815)**; branches **100.00% (1162/1162)**; functions
+  **96.75% (387/400)**; combined **100.00%**. `scripts/check_coverage.py`
+  passes. Zero missing executable lines or branches remain.
+- **Remaining function denominator:** 13 uncovered functions are 12
+  docstring-only protocol stubs (`BaseAdapter` 4, `DataConnector` 2,
+  `BaseSector` 6) plus `Quantity.__repr__` (line excluded by
+  `.coveragerc` `def __repr__`); they have no executable statements.
+- **Ratchet:** `.coverage-thresholds.json` raised from lines/statements
+  95 / branches 88 / functions 90 / combined 93 to **lines/statements
+  99 / branches 99 / functions 96 / combined 99**, with a conservative
+  ~1% margin below the verified py3.12 locked-stack measurements.
+  CI `coverage.yml` re-checks the floors on push/PR.
+
 ## Files touched (expected)
 
 - Tests: `tests/unit/test_quantities.py` (extended),
