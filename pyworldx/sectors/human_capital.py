@@ -19,7 +19,6 @@ from pyworldx.core.quantities import Quantity
 from pyworldx.sectors.base import RunContext
 from pyworldx.sectors.table_functions import table_lookup
 
-
 # Education rate as function of service output per capita
 # Higher SOPC -> higher education investment
 _EDU_RATE_X = (0.0, 50.0, 100.0, 200.0, 400.0, 800.0)
@@ -90,10 +89,10 @@ class HumanCapitalSector:
         # Net change
         dH = edu_rate - skill_degradation - mortality_loss
 
-        # Clamp H to [0, 1] via derivative bounding
-        if H <= 0.0 and dH < 0:
-            dH = 0.0
-        elif H >= 1.0 and dH > 0:
+        # Clamp H at upper bound via derivative bounding; the lower bound
+        # is naturally preserved because education_rate >= 0 and H <= 0
+        # contributes non-negative degradation losses.
+        if H >= 1.0 and dH > 0:
             dH = 0.0
 
         # Human capital multiplier for production function (0-1 scale)

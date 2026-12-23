@@ -7,9 +7,9 @@ import numpy as np
 from pyworldx.core.engine import Engine
 from pyworldx.core.quantities import Quantity
 from pyworldx.sectors.base import RunContext
-from pyworldx.sectors.phosphorus import PhosphorusSector
-from pyworldx.sectors.ecosystem_services import EcosystemServicesSector
 from pyworldx.sectors.climate import ClimateSector
+from pyworldx.sectors.ecosystem_services import EcosystemServicesSector
+from pyworldx.sectors.phosphorus import PhosphorusSector
 
 
 def _make_ctx() -> RunContext:
@@ -351,11 +351,11 @@ class TestClimateSector:
 class TestPhase2SectorsIntegration:
     def test_all_phase2_sectors_run_together(self) -> None:
         """All Phase 2 sectors run together without crash or NaN."""
-        from pyworldx.sectors.population import PopulationSector
-        from pyworldx.sectors.capital import CapitalSector
         from pyworldx.sectors.agriculture import AgricultureSector
-        from pyworldx.sectors.resources import ResourcesSector
+        from pyworldx.sectors.capital import CapitalSector
         from pyworldx.sectors.pollution import PollutionSector
+        from pyworldx.sectors.population import PopulationSector
+        from pyworldx.sectors.resources import ResourcesSector
         from pyworldx.sectors.welfare import WelfareSector
 
         sectors = [
@@ -383,11 +383,11 @@ class TestPhase2SectorsIntegration:
 
     def test_heat_shock_affects_food(self) -> None:
         """Higher temperature anomaly reduces food production."""
-        from pyworldx.sectors.population import PopulationSector
-        from pyworldx.sectors.capital import CapitalSector
         from pyworldx.sectors.agriculture import AgricultureSector
-        from pyworldx.sectors.resources import ResourcesSector
+        from pyworldx.sectors.capital import CapitalSector
         from pyworldx.sectors.pollution import PollutionSector
+        from pyworldx.sectors.population import PopulationSector
+        from pyworldx.sectors.resources import ResourcesSector
         from pyworldx.sectors.welfare import WelfareSector
 
         base_sectors = [
@@ -427,11 +427,11 @@ class TestPhase2SectorsIntegration:
 
     def test_phosphorus_affects_food(self) -> None:
         """Phosphorus availability affects food production."""
-        from pyworldx.sectors.population import PopulationSector
-        from pyworldx.sectors.capital import CapitalSector
         from pyworldx.sectors.agriculture import AgricultureSector
-        from pyworldx.sectors.resources import ResourcesSector
+        from pyworldx.sectors.capital import CapitalSector
         from pyworldx.sectors.pollution import PollutionSector
+        from pyworldx.sectors.population import PopulationSector
+        from pyworldx.sectors.resources import ResourcesSector
         from pyworldx.sectors.welfare import WelfareSector
 
         base_sectors = [
@@ -605,3 +605,51 @@ def test_analytical_aerosol_decay() -> None:
     actual = out["aerosol_index"].magnitude
     rel_err = abs(actual - expected) / max(abs(expected), 1e-30)
     assert rel_err < 0.01, f"Aerosol quasi-eq: expected={expected:.3e}, actual={actual:.3e}"
+
+
+def test_phosphorus_prr_upper_clamp() -> None:
+    """PRR at 1.0 with positive growth clamps its derivative to zero."""
+    s = PhosphorusSector()
+    ctx = _make_ctx()
+    stocks = {
+        "P_soc": Quantity(0.0, "megatonnes_P"),
+        "PRR": Quantity(1.0, "dimensionless"),
+    }
+    inputs = {
+        "industrial_output": Quantity(7.9e11, "industrial_output_units"),
+        "food_per_capita": Quantity(300.0, "food_units_per_person"),
+        "nr_fraction_remaining": Quantity(1.0, "dimensionless"),
+        "supply_multiplier_phosphorus": Quantity(1.0, "dimensionless"),
+        "C_soc": Quantity(1500.0, "GtC"),
+    }
+    out = s.compute(0.0, stocks, inputs, ctx)
+    assert out["d_PRR"].magnitude == 0.0
+
+
+def test_phosphorus_negative_soc_clamps_derivative() -> None:
+    """A negative SOC input clamps its derivative at zero."""
+    s = PhosphorusSector()
+    ctx = _make_ctx()
+    stocks = s.init_stocks(ctx)
+    inputs = {
+        "C_soc": Quantity(-10.0, "GtC"),
+        "pollution_index": Quantity(1.0, "dimensionless"),
+        "frac_io_to_agriculture": Quantity(0.1, "dimensionless"),
+    }
+    out = s.compute(0.0, stocks, inputs, ctx)
+    assert out["soc_resilience_multiplier"].magnitude < 0.02
+
+
+def test_ecosystem_esp_ceiling_clamp() -> None:
+    """ESP at 1.0 with net-positive derivative clamps to zero."""
+    s = EcosystemServicesSector()
+    ctx = _make_ctx()
+    stocks = {"ESP": Quantity(1.0, "dimensionless")}
+    inputs = {
+        "pollution_index": Quantity(-1.0, "dimensionless"),
+        "AL": Quantity(6.0e9, "hectares"),
+        "temperature_anomaly": Quantity(0.0, "deg_C_anomaly"),
+        "supply_multiplier_aes": Quantity(1.0, "dimensionless"),
+    }
+    out = s.compute(0.0, stocks, inputs, ctx)
+    assert out["d_ESP"].magnitude == 0.0

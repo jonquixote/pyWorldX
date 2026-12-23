@@ -107,9 +107,8 @@ class PolicyEvent:
             mag = self.magnitude if self.magnitude is not None else 0.0
             return baseline_value + mag
 
-        if self.shape == PolicyShape.CUSTOM:
-            if self.custom_fn is not None:
-                return self.custom_fn(baseline_value, t)
+        if self.shape == PolicyShape.CUSTOM and self.custom_fn is not None:
+            return self.custom_fn(baseline_value, t)
 
         return baseline_value
 

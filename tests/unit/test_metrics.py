@@ -54,6 +54,12 @@ class TestNrmsdChangeRate:
         result = nrmsd_change_rate(true, pred)
         assert result > 0
 
+    def test_no_common_indices_raises(self) -> None:
+        true = pd.Series([100.0, 110.0], index=[2000, 2001])
+        pred = pd.Series([100.0, 110.0], index=[2010, 2011])
+        with pytest.raises(ValueError, match="No common indices"):
+            nrmsd_change_rate(true, pred)
+
 
 class TestWeightedNrmsd:
     def test_equal_weights(self) -> None:

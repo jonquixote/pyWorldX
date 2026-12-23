@@ -41,7 +41,7 @@ def _rosenbrock(params: dict[str, float]) -> float:
 class TestNelderMead:
     def test_finds_minimum(self) -> None:
         reg = _make_registry()
-        best, obj, iters, converged = _nelder_mead_optimize(
+        best, obj, _iters, _converged = _nelder_mead_optimize(
             _rosenbrock,
             reg.get_defaults(),
             reg.get_bounds(),
@@ -63,6 +63,27 @@ class TestNelderMead:
             tol=1e-8,
         )
         assert converged
+
+    def test_shrink_path_and_max_iter_without_convergence(self) -> None:
+        def objective(params: dict[str, float]) -> float:
+            a = params["a"]
+            if a == 0.0:
+                return 0.0
+            if abs(a - 0.1) < 1e-9:
+                return 1.0
+            return 2.0
+
+        best, obj, iters, converged = _nelder_mead_optimize(
+            objective,
+            {"a": 0.0},
+            {"a": (0.0, 1.0)},
+            ["a"],
+            max_iter=1,
+        )
+        assert best["a"] == 0.0
+        assert obj == 0.0
+        assert iters == 1
+        assert converged is False
 
 
 class TestCalibrationPipeline:

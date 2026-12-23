@@ -83,6 +83,20 @@ class TestWorld3AdapterMappings:
         adapter = World3Adapter()
         issues = adapter.validate()
         assert isinstance(issues, list)
+        assert issues == []
+
+    def test_convert_units_is_identity(self) -> None:
+        adapter = World3Adapter()
+        assert adapter.convert_units(3.5, "persons", "people") == 3.5
+
+    def test_validate_flags_bad_target_format(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        adapter = World3Adapter()
+        monkeypatch.setattr(adapter, "NAME_MAP", {"Bad": "no_dot"})
+        assert adapter.validate() == [
+            "Target 'no_dot' not in sector.variable format"
+        ]
 
 
 class TestWiliamAdapterConfig:

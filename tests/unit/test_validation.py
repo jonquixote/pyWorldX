@@ -5,7 +5,9 @@ from __future__ import annotations
 import tempfile
 
 import numpy as np
+import pandas as pd
 
+from pyworldx.calibration.metrics import CrossValidationConfig
 from pyworldx.core.result import RunResult
 from pyworldx.sectors.welfare import WelfareSector
 from pyworldx.validation.regression_tests import (
@@ -17,6 +19,7 @@ from pyworldx.validation.sector_tests import (
     SectorTestResult,
     check_metadata_completeness,
 )
+from pyworldx.validation.world3_reference import validate_against_nebel2023
 
 
 class TestSectorTestResult:
@@ -142,3 +145,36 @@ class TestCheckRegression:
         reference = {"X": np.array([1.0])}  # no "t"
         report = check_regression(result, reference)
         assert not report.all_passed
+
+
+class TestWorld3ReferenceValidation:
+    def test_default_config_missing_data_skipped(self) -> None:
+        report = validate_against_nebel2023({}, {})
+        assert report.config.train_start == 1970
+        assert report.config.train_end == 2020
+        assert report.n_total == 0
+        assert report.total_nrmsd == 0.0
+        assert report.overall_passed
+        assert "Skipping population: missing data" in report.notes
+
+    def test_explicit_config_no_overlap_skipped(self) -> None:
+        config = CrossValidationConfig(train_start=1970, train_end=2020)
+        model = {
+            "population": pd.Series([1.0], index=[1800]),
+            "industrial_output": pd.Series([np.nan], index=[1980]),
+        }
+        historical = {
+            "population": pd.Series([1.0], index=[1800]),
+            "industrial_output": pd.Series([1.0], index=[1980]),
+        }
+        report = validate_against_nebel2023(
+            model, historical, config=config
+        )
+        assert report.config is config
+        assert report.n_total == 0
+        assert report.total_nrmsd == 0.0
+        assert report.overall_passed
+        assert "Skipping population: no overlapping data" in report.notes
+        assert (
+            "Skipping industrial_output: no overlapping data" in report.notes
+        )

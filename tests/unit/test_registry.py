@@ -114,3 +114,27 @@ class TestOntologyRegistry:
             notes="test mapping",
         )
         assert len(reg._mappings) == 1
+
+
+class TestOntologyRegistryEdgeCases:
+    def test_validate_sector_skips_derivatives_and_warns_foreign_owner(
+        self,
+    ) -> None:
+        reg = OntologyRegistry()
+        reg.register(VariableEntry("owned", "m", VariableRole.STOCK, "s1"))
+
+        class ForeignSector:
+            name = "s2"
+
+            def declares_writes(self) -> list[str]:
+                return ["d_owned", "owned"]
+
+        warnings = reg.validate_sector(ForeignSector())
+        assert len(warnings) == 1
+        assert "owned by 's1'" in warnings[0]
+
+    def test_all_variables_returns_registered_entries(self) -> None:
+        reg = OntologyRegistry()
+        reg.register(VariableEntry("a", "m", VariableRole.STOCK, "s1"))
+        reg.register(VariableEntry("b", "m", VariableRole.FLOW, "s2"))
+        assert [v.name for v in reg.all_variables()] == ["a", "b"]

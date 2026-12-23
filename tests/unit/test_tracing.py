@@ -56,6 +56,9 @@ class TestSnapshotRingBuffer:
         buf.store(0, {})
         assert len(buf) == 1
 
+    def test_size_property(self) -> None:
+        assert SnapshotRingBuffer(size=4).size == 4
+
 
 class TestCausalTraceRef:
     def test_render_with_buffer(self) -> None:
@@ -87,6 +90,30 @@ class TestCausalTraceRef:
         assert "io" in trace.upstream_inputs
         assert trace.upstream_inputs["io"].magnitude == 1000.0
         assert trace.loop_resolved is True
+
+    def test_render_missing_and_scalar_upstream(self) -> None:
+        buf = SnapshotRingBuffer(size=2)
+        buf.store(0, {"io": Quantity(10.0, "u"), "scalar": 2.5})
+
+        ref = CausalTraceRef(
+            variable="x",
+            t=1.0,
+            raw_value=1.0,
+            unit="m",
+            upstream_keys=["io", "missing", "scalar"],
+            state_snapshot_ref=0,
+            equation_source=EquationSource.MEADOWS_SPEC,
+            sector="test",
+            loop_resolved=False,
+        )
+
+        class MockResult:
+            _snapshot_buffer = buf
+
+        trace = ref.render(MockResult())
+        assert set(trace.upstream_inputs) == {"io", "scalar"}
+        assert trace.upstream_inputs["scalar"].magnitude == 2.5
+        assert trace.upstream_inputs["scalar"].unit == "unknown"
 
     def test_render_stale_raises(self) -> None:
         buf = SnapshotRingBuffer(size=1)
@@ -139,7 +166,29 @@ class TestTraceCollector:
         assert len(tc.get_refs_for_variable("x")) == 1
         assert len(tc.get_refs_for_variable("y")) == 1
 
+    def test_summary_level_ignores_refs(self) -> None:
+        tc = TraceCollector(level=TraceLevel.SUMMARY)
+        ref = CausalTraceRef(
+            "x", 0.0, 1.0, "m", [], 0,
+            EquationSource.MEADOWS_SPEC, "s", False,
+        )
+        tc.emit(ref)
+        assert tc.refs == []
+
     def test_store_snapshot(self) -> None:
         tc = TraceCollector(level=TraceLevel.FULL)
         tc.store_snapshot(0, {"x": 1.0})
         assert tc.ring_buffer.contains(0)
+
+    def test_get_refs_at_time(self) -> None:
+        tc = TraceCollector(level=TraceLevel.FULL)
+        tc.emit(CausalTraceRef(
+            "x", 1.0, 1.0, "m", [], 0,
+            EquationSource.MEADOWS_SPEC, "s", False,
+        ))
+        tc.emit(CausalTraceRef(
+            "y", 2.0, 2.0, "m", [], 0,
+            EquationSource.MEADOWS_SPEC, "s", False,
+        ))
+        assert [r.variable for r in tc.get_refs_at_time(1.0)] == ["x"]
+        assert tc.get_refs_at_time(3.0) == []

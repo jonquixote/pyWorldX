@@ -118,3 +118,7 @@ class TestAdaptiveTechMetadata:
         assert isinstance(writes, list)
         assert len(reads) > 0
         assert len(writes) > 0
+
+
+def test_algebraic_loop_hints_empty() -> None:
+    assert AdaptiveTechnologySector().algebraic_loop_hints() == []

@@ -114,3 +114,16 @@ class TestWiliamEconomySectorMetadata:
         ]
         for field in required:
             assert field in meta, f"Missing metadata field: {field}"
+
+
+class TestWiliamEconomySectorDeclarations:
+    def test_declares_reads_writes_and_hints(self) -> None:
+        sector = WiliamEconomySector()
+        assert sector.declares_reads() == []
+        assert sector.declares_writes() == [
+            "wiliam_K",
+            "wiliam_output",
+            "wiliam_investment",
+            "wiliam_military_fraction",
+        ]
+        assert sector.algebraic_loop_hints() == []
