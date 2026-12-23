@@ -878,6 +878,38 @@ ONTOLOGY_MAP: dict[str, list[EntityMapping]] = {
             country_filter=None,  # US only, already normalized
         ),
     ],
+    "eia_international": [
+        EntityMapping(
+            entity="energy.primary_consumption",
+            country_col="country_code",
+            year_col="year",
+            value_col="value",
+            unit="TWh",
+            transforms=[
+                TransformSpec("filter_rows", {
+                    "column": "productName",
+                    "value": "Primary energy",
+                }),
+                TransformSpec("filter_rows", {
+                    "column": "activityName",
+                    "value": "Consumption",
+                }),
+                TransformSpec("filter_rows", {
+                    "column": "unit",
+                    "value": "QBTU",
+                }),
+                # 1 quadrillion Btu = 293.0710701722222 TWh.
+                TransformSpec("unit_conversion", {"factor": 293.0710701722222}),
+                TransformSpec("aggregate_world", {
+                    "country_col": "country_code",
+                    "world_value": "World",
+                }),
+            ],
+            country_filter="world",
+            world_country_code="World",
+            world_area_name="World",
+        ),
+    ],
     
     # ── Carbon Atlas ───────────────────────────────────────────
     "global_carbon_atlas": [

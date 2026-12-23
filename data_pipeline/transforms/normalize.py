@@ -10,7 +10,8 @@ The normalized data can then be processed by the transform chain.
 from __future__ import annotations
 
 import re
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 import pandas as pd
 
@@ -276,13 +277,68 @@ def normalize_undp(df: pd.DataFrame) -> pd.DataFrame:
 
 # ── EIA Normalizer ──────────────────────────────────────────────────
 
+def _normalize_eia_international(df: pd.DataFrame) -> pd.DataFrame:
+    """Normalize EIA v2 international rows without collapsing series.
+
+    International rows carry country/region, product, activity and unit
+    dimensions; summing by year would mix units and double-count
+    regional aggregates. Keep country rows plus the World (``WORL``)
+    aggregate, preserving series columns for downstream filtering.
+    """
+    result = pd.DataFrame(index=df.index)
+
+    if "period" in df.columns:
+        result["year"] = pd.to_numeric(df["period"], errors="coerce").astype("Int64")
+    elif "date" in df.columns:
+        result["year"] = pd.to_datetime(df["date"]).dt.year
+
+    if "value" in df.columns:
+        result["value"] = pd.to_numeric(df["value"], errors="coerce")
+
+    result["unit"] = df.get("unit", df.get("Unit", "unknown"))
+    if "countryRegionId" in df.columns:
+        result["country_code"] = df["countryRegionId"].replace({"WORL": "World"})
+    else:
+        result["country_code"] = df.get("countryRegionName", "USA")
+    for col in (
+        "productName",
+        "activityName",
+        "countryRegionTypeId",
+        "source_variable",
+    ):
+        if col in df.columns:
+            result[col] = df[col]
+    result["source_id"] = df.get("source_id", df.get("Source ID", ""))
+    result["quality_flag"] = "OK"
+
+    if "countryRegionTypeId" in result.columns:
+        result = result[
+            result["countryRegionTypeId"].eq("c")
+            | result["country_code"].eq("World")
+        ]
+
+    return result.dropna(subset=["year", "value"])
+
+
 @register_normalizer("eia_")
 def normalize_eia(df: pd.DataFrame) -> pd.DataFrame:
     """Normalize EIA API output.
-    
+
     EIA data has 'period' as year string and 'value' as string.
-    Aggregates to annual total across all series.
+    Domestic series aggregate to annual totals across all series;
+    international rows keep country/product/activity/unit dimensions.
     """
+    if any(
+        col in df.columns
+        for col in (
+            "countryRegionId",
+            "productName",
+            "activityName",
+            "countryRegionTypeId",
+        )
+    ):
+        return _normalize_eia_international(df)
+
     result = pd.DataFrame()
     
     # Extract year from period
