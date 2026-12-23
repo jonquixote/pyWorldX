@@ -28,7 +28,7 @@ class ConnectorResult:
         transform_log: ordered list of transformations applied
     """
 
-    series: "pd.Series[Any]"
+    series: pd.Series[Any]
     unit: str
     source: str
     source_series_id: str
@@ -63,8 +63,6 @@ class DataConnector(Protocol):
         Returns:
             ConnectorResult with the series and metadata
         """
-        ...
 
     def available_variables(self) -> list[str]:
         """List all variables available from this connector."""
-        ...
