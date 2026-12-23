@@ -241,3 +241,7 @@ class TestUtility:
     def test_float_conversion(self) -> None:
         q = Quantity(42.0, DIMENSIONLESS)
         assert float(q) == 42.0
+
+    def test_repr(self) -> None:
+        q = Quantity(42.0, DIMENSIONLESS)
+        assert repr(q) == "Quantity(42.0, 'dimensionless')"
