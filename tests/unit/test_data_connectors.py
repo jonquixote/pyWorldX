@@ -86,6 +86,33 @@ class TestCSVConnector:
         with pytest.raises(FileNotFoundError, match="No file mapping"):
             connector.fetch("nonexistent")
 
+    def test_fetch_parquet_file(self, tmp_path) -> None:
+        pytest.importorskip("pyarrow")
+        df = pd.DataFrame({"year": [2000, 2001], "value": [4.0, 5.0]})
+        df.to_parquet(tmp_path / "series.parquet")
+        connector = CSVConnector(
+            name="test",
+            source_url=str(tmp_path),
+            file_map={"p": "series.parquet"},
+        )
+        result = connector.fetch("p")
+        assert result.series.to_dict() == {2000: 4.0, 2001: 5.0}
+
+    def test_fetch_falls_back_to_first_two_columns(self, tmp_path) -> None:
+        pd.DataFrame({"t": [2000, 2001], "v": [7.0, 8.0]}).to_csv(
+            tmp_path / "two_col.csv", index=False
+        )
+        connector = CSVConnector(
+            name="test",
+            source_url=str(tmp_path),
+            file_map={"two": "two_col.csv"},
+            unit_map={"two": "widgets"},
+        )
+        result = connector.fetch("two", vintage="2024")
+        assert result.series.to_dict() == {2000: 7.0, 2001: 8.0}
+        assert result.unit == "widgets"
+        assert result.vintage == "2024"
+
     def test_available_variables(self, csv_dir: str) -> None:
         connector = CSVConnector(
             name="test",

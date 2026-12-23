@@ -4,12 +4,42 @@ from __future__ import annotations
 
 import pytest
 
-from pyworldx.adapters.base import VariableMapping
+from pyworldx.adapters.base import (
+    BaseAdapter,
+    VariableMapping,
+)
 from pyworldx.adapters.wiliam_adapter import (
     WiliamAdapterConfig,
     WiliamEconomyAdapter,
 )
 from pyworldx.adapters.world3_adapter import World3Adapter
+
+
+class TestVariableMapping:
+    def test_get_weights_valid(self) -> None:
+        mapping = VariableMapping(
+            source_var="x",
+            target_vars=["a", "b"],
+            weight_fn=lambda state, t: [0.25, 0.75],
+            equation_source="test",
+        )
+        assert mapping.get_weights({}, 0.0) == [0.25, 0.75]
+
+    def test_get_weights_must_sum_to_one(self) -> None:
+        mapping = VariableMapping(
+            source_var="x",
+            target_vars=["a", "b"],
+            weight_fn=lambda state, t: [0.25, 0.25],
+            equation_source="test",
+        )
+        with pytest.raises(ValueError, match="sum to 0.5, not 1.0"):
+            mapping.get_weights({}, 0.0)
+
+
+class TestBaseAdapterProtocol:
+    def test_implementations_satisfy_protocol(self) -> None:
+        assert isinstance(World3Adapter(), BaseAdapter)
+        assert isinstance(WiliamEconomyAdapter(), BaseAdapter)
 
 
 class TestWorld3AdapterTranslateName:
@@ -92,3 +122,13 @@ class TestWiliamEconomyAdapter:
         adapter = WiliamEconomyAdapter()
         mappings = adapter.get_mappings()
         assert len(mappings) == len(adapter.NAME_MAP)
+
+    def test_convert_units_is_identity(self) -> None:
+        adapter = WiliamEconomyAdapter()
+        assert adapter.convert_units(42.0, "USD", "EUR") == 42.0
+
+    def test_validate_substep_ratio(self) -> None:
+        valid = WiliamEconomyAdapter(config=WiliamAdapterConfig(substep_ratio=1))
+        assert valid.validate() == []
+        invalid = WiliamEconomyAdapter(config=WiliamAdapterConfig(substep_ratio=0))
+        assert invalid.validate() == ["substep_ratio must be >= 1"]

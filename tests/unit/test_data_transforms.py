@@ -218,6 +218,22 @@ class TestFillGaps:
         assert len(log) == 1
         assert "gap_fill" in log[0]
 
+    def test_all_gap_fill_methods(self) -> None:
+        s = pd.Series([1.0, np.nan, np.nan, 4.0], index=[0, 1, 2, 3])
+        assert fill_gaps(s, method=GapFillMethod.FORWARD_FILL).tolist() == [
+            1.0, 1.0, 1.0, 4.0,
+        ]
+        assert fill_gaps(s, method=GapFillMethod.BACKWARD_FILL).tolist() == [
+            1.0, 4.0, 4.0, 4.0,
+        ]
+        dropped = fill_gaps(s, method=GapFillMethod.DROP)
+        assert dropped.index.tolist() == [0, 3]
+
+    def test_unknown_method_raises(self) -> None:
+        s = pd.Series([1.0, np.nan])
+        with pytest.raises(ValueError, match="Unknown gap fill method"):
+            fill_gaps(s, method="bogus")  # type: ignore[arg-type]
+
 
 class TestDetectGaps:
     def test_finds_contiguous_nan_blocks(self) -> None:
