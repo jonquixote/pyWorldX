@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import time
 import urllib.parse
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pandas as pd
 import requests  # type: ignore[import-untyped]
@@ -94,9 +94,11 @@ def fetch_ssurgo(config: PipelineConfig) -> FetchResult:
     ]
     
     # In 'JSON' format, the SDA API just returns rows, not headers
+    fetched_at = datetime.now(UTC).isoformat()
     df = pd.DataFrame(table, columns=columns)
     df["source_id"] = source_id
     df["source_variable"] = "soil_properties"
+    df["fetched_at"] = fetched_at
 
     records = len(df)
     write_raw(df, source_id, config.raw_dir)
@@ -105,7 +107,7 @@ def fetch_ssurgo(config: PipelineConfig) -> FetchResult:
     record_source_version(
         config.metadata_db, "usda_ssurgo", "SDA_API",
         checksum="", records=records,
-        fetched_at=datetime.now(timezone.utc).isoformat(),
+        fetched_at=fetched_at,
         url=URL, fmt="json",
     )
     duration = time.time() - t0

@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pandas as pd
 import pytest
 
 from data_pipeline.alignment.map import get_mappings
+from data_pipeline.config import PipelineConfig
+from data_pipeline.connectors.ssurgo import fetch_ssurgo
 from data_pipeline.storage.metadata_db import init_db
-from data_pipeline.storage.parquet_store import write_raw
+from data_pipeline.storage.parquet_store import read_raw, write_raw
 from data_pipeline.transforms.chain import run_transform_chain
 from data_pipeline.transforms.normalize import normalize_source
 
@@ -228,3 +231,139 @@ class TestEiaInternationalMapping:
         assert set(result["unit"]) == {"TWh"}
         assert set(result["source_id"]) == {"eia_international"}
         assert set(result["source_variable"]) == {"international"}
+
+
+def _ssurgo_frame() -> pd.DataFrame:
+    """Real-shaped SSURGO horizon rows (no year/country columns)."""
+    return pd.DataFrame({
+        "areasymbol": ["US001", "US001", "US002"],
+        "chkey": [1, 2, 3],
+        "hzname": ["Ap", "Bt", "A"],
+        "hzdept_r": [0, 10, 0],
+        "hzdepb_r": [10, 30, 15],
+        "organic_matter_pct": [2.0, 4.0, None],
+        "ph_water": [6.0, 7.0, 5.5],
+        "total_phosphorus": [0.05, None, 0.15],
+        "bray1_phosphorus": [10.0, 20.0, 30.0],
+        "source_id": ["usda_ssurgo_phosphorus_soc"] * 3,
+        "source_variable": ["soil_properties"] * 3,
+        "fetched_at": ["2024-06-01T00:00:00+00:00"] * 3,
+    })
+
+
+class TestSsurgoMapping:
+    """SSURGO soil-property mapping and chain output."""
+
+    def test_mapping_entries(self) -> None:
+        mappings = {m.entity: m for m in get_mappings(
+            "usda_ssurgo_phosphorus_soc"
+        )}
+        assert set(mappings) == {
+            "soil.organic_matter_pct",
+            "soil.ph_water",
+            "soil.total_phosphorus",
+            "soil.bray1_phosphorus",
+        }
+        expected = {
+            "soil.organic_matter_pct": ("organic_matter_pct", "percent"),
+            "soil.ph_water": ("ph_water", "pH"),
+            "soil.total_phosphorus": ("total_phosphorus", "percent"),
+            "soil.bray1_phosphorus": ("bray1_phosphorus", "mg/kg"),
+        }
+        for entity, (value_col, unit) in expected.items():
+            mapping = mappings[entity]
+            assert mapping.value_col == value_col
+            assert mapping.year_col == "year"
+            assert mapping.unit == unit
+            assert mapping.country_filter is None
+            assert mapping.transforms == []
+
+    def test_normalizer_aggregates_horizons_to_snapshot(self) -> None:
+        result = normalize_source(
+            _ssurgo_frame(), "usda_ssurgo_phosphorus_soc"
+        )
+        assert len(result) == 1
+        row = result.iloc[0]
+        assert row["year"] == 2024
+        assert row["country_code"] == "USA"
+        assert row["source_id"] == "usda_ssurgo_phosphorus_soc"
+        assert row["source_variable"] == "soil_properties"
+        assert row["organic_matter_pct"] == pytest.approx(3.0)
+        assert row["ph_water"] == pytest.approx((6.0 + 7.0 + 5.5) / 3)
+        assert row["total_phosphorus"] == pytest.approx(0.10)
+        assert row["bray1_phosphorus"] == pytest.approx(20.0)
+
+    def test_normalizer_falls_back_to_current_year(self) -> None:
+        raw = _ssurgo_frame().drop(columns=["fetched_at"])
+        result = normalize_source(raw, "usda_ssurgo_phosphorus_soc")
+        assert result["year"].iloc[0] == datetime.now(UTC).year
+
+    def test_normalizer_passes_through_without_property_columns(self) -> None:
+        raw = pd.DataFrame({"areasymbol": ["US001"], "hzname": ["Ap"]})
+        result = normalize_source(raw, "usda_ssurgo_phosphorus_soc")
+        assert result is raw
+
+    def test_chain_outputs_soil_entities(
+        self, workspace: tuple[Path, Path, Path]
+    ) -> None:
+        raw_dir, aligned_dir, db_path = workspace
+        write_raw(
+            _ssurgo_frame(), "usda_ssurgo_phosphorus_soc", raw_dir
+        )
+
+        paths = run_transform_chain(
+            "usda_ssurgo_phosphorus_soc", raw_dir, aligned_dir, db_path
+        )
+
+        assert len(paths) == 4
+        by_entity = {
+            str(pd.read_parquet(path)["entity"].iloc[0]): pd.read_parquet(path)
+            for path in paths
+        }
+        expected = {
+            "soil.organic_matter_pct": ("percent", 3.0),
+            "soil.ph_water": ("pH", (6.0 + 7.0 + 5.5) / 3),
+            "soil.total_phosphorus": ("percent", 0.10),
+            "soil.bray1_phosphorus": ("mg/kg", 20.0),
+        }
+        for entity, (unit, value) in expected.items():
+            aligned = by_entity[entity]
+            assert len(aligned) == 1
+            assert aligned["year"].iloc[0] == 2024
+            assert aligned["value"].iloc[0] == pytest.approx(value)
+            assert aligned["unit"].iloc[0] == unit
+            assert aligned["source_id"].iloc[0] == (
+                "usda_ssurgo_phosphorus_soc"
+            )
+            assert "country_code" not in aligned.columns
+
+    def test_connector_stamps_fetched_at(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class _FakeResponse:
+            def raise_for_status(self) -> None:
+                pass
+
+            def json(self) -> dict[str, object]:
+                return {
+                    "Table": [[
+                        "US001", 1, "Ap", 0, 10, 2.0, 6.0, 0.05, 10.0,
+                    ]]
+                }
+
+        monkeypatch.setattr(
+            "data_pipeline.connectors.ssurgo.requests.post",
+            lambda *args, **kwargs: _FakeResponse(),
+        )
+        config = PipelineConfig(
+            raw_dir=tmp_path / "raw",
+            aligned_dir=tmp_path / "aligned",
+            cache_dir=tmp_path / "cache",
+            metadata_db=tmp_path / "metadata.db",
+        )
+        result = fetch_ssurgo(config)
+        assert result.status == "success"
+        raw = read_raw("usda_ssurgo_phosphorus_soc", config.raw_dir)
+        assert raw is not None
+        assert raw["fetched_at"].notna().all()
+        assert raw["source_id"].tolist() == ["usda_ssurgo_phosphorus_soc"]

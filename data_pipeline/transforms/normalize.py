@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any
 
 import pandas as pd
@@ -368,6 +369,54 @@ def normalize_eia(df: pd.DataFrame) -> pd.DataFrame:
     
     result = result.dropna(subset=["year", "value"])
     
+    return result
+
+
+# ── USDA SSURGO Normalizer ─────────────────────────────────────────
+
+@register_normalizer("usda_ssurgo")
+def normalize_ssurgo(df: pd.DataFrame) -> pd.DataFrame:
+    """Aggregate SSURGO horizon rows into a national snapshot.
+
+    SSURGO/STATSGO2 is a static soil survey with one row per horizon and
+    no year or country columns. Average each soil property across the
+    supplied horizons (ignoring nulls) into a single USA snapshot row
+    stamped with the fetch year from ``fetched_at`` (or the current UTC
+    year when absent).
+    """
+    property_cols = [
+        col for col in (
+            "organic_matter_pct",
+            "ph_water",
+            "total_phosphorus",
+            "bray1_phosphorus",
+        )
+        if col in df.columns
+    ]
+    if not property_cols:
+        return df
+
+    snapshot_year = datetime.now(UTC).year
+    if "fetched_at" in df.columns:
+        fetched_years = pd.to_datetime(
+            df["fetched_at"], errors="coerce", utc=True
+        ).dt.year.dropna()
+        if not fetched_years.empty:
+            snapshot_year = int(fetched_years.iloc[0])
+
+    source_id = (
+        df["source_id"].iloc[0]
+        if "source_id" in df.columns and not df.empty
+        else "usda_ssurgo_phosphorus_soc"
+    )
+    result = pd.DataFrame({
+        "year": [snapshot_year],
+        "country_code": ["USA"],
+        "source_id": [source_id],
+        "source_variable": ["soil_properties"],
+    })
+    for col in property_cols:
+        result[col] = [pd.to_numeric(df[col], errors="coerce").mean()]
     return result
 
 

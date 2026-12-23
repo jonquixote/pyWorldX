@@ -910,7 +910,45 @@ ONTOLOGY_MAP: dict[str, list[EntityMapping]] = {
             world_area_name="World",
         ),
     ],
-    
+
+    # ── USDA SSURGO soil properties ────────────────────────────
+    # Static US soil survey snapshot: the normalizer averages horizon
+    # rows into one USA snapshot row stamped with the fetch year.
+    "usda_ssurgo_phosphorus_soc": [
+        EntityMapping(
+            entity="soil.organic_matter_pct",
+            year_col="year",
+            value_col="organic_matter_pct",
+            unit="percent",
+            transforms=[],
+            country_filter=None,
+        ),
+        EntityMapping(
+            entity="soil.ph_water",
+            year_col="year",
+            value_col="ph_water",
+            unit="pH",
+            transforms=[],
+            country_filter=None,
+        ),
+        EntityMapping(
+            entity="soil.total_phosphorus",
+            year_col="year",
+            value_col="total_phosphorus",
+            unit="percent",
+            transforms=[],
+            country_filter=None,
+        ),
+        EntityMapping(
+            entity="soil.bray1_phosphorus",
+            year_col="year",
+            value_col="bray1_phosphorus",
+            unit="mg/kg",
+            transforms=[],
+            country_filter=None,
+        ),
+    ],
+
     # ── Carbon Atlas ───────────────────────────────────────────
     "global_carbon_atlas": [
         EntityMapping(
