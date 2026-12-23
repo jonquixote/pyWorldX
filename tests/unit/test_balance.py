@@ -6,7 +6,6 @@ from pyworldx.core.balance import BalanceAuditor, BalanceStatus
 from pyworldx.core.quantities import DIMENSIONLESS, Quantity
 from pyworldx.sectors.base import RunContext
 
-
 # ── Mock sector for balance testing ──────────────────────────────────────
 
 class ConservedSector:
@@ -126,3 +125,44 @@ class TestBalanceAuditor:
         assert len(results) == 1
         assert results[0].status == BalanceStatus.PASS
         assert results[0].group == "total_mass"
+
+    def test_audit_sectors_skips_invalid_groups_and_unmatched_stocks(
+        self,
+    ) -> None:
+        class InvalidGroupsSector:
+            name = "invalid_groups"
+
+            def metadata(self) -> dict[str, object]:
+                return {"conservation_groups": "not-a-list"}
+
+            def declares_writes(self) -> list[str]:
+                return ["mass"]
+
+        class PartialStocksSector:
+            name = "partial"
+
+            def metadata(self) -> dict[str, object]:
+                return {"conservation_groups": ["mass_group"]}
+
+            def declares_writes(self) -> list[str]:
+                return ["d_mass", "mass", "ghost"]
+
+        auditor = BalanceAuditor()
+        results = auditor.audit_sectors(
+            sectors=[InvalidGroupsSector(), PartialStocksSector()],
+            stocks_before={
+                "mass": Quantity(100.0, DIMENSIONLESS),
+                "ghost": Quantity(5.0, DIMENSIONLESS),
+            },
+            stocks_after={"mass": Quantity(98.0, DIMENSIONLESS)},
+            flow_outputs={
+                "partial": {"d_mass": Quantity(-2.0, DIMENSIONLESS)},
+            },
+            t=1.0,
+            dt=1.0,
+        )
+
+        assert len(results) == 1
+        assert results[0].sector_name == "partial"
+        assert results[0].group == "mass_group"
+        assert results[0].status == BalanceStatus.PASS

@@ -1,8 +1,7 @@
 """Task A3: CentralRegistrar demand-weighted fallback when weights default to 1.0."""
 from __future__ import annotations
 
-
-from pyworldx.core.central_registrar import CentralRegistrar, EJ_SCALE
+from pyworldx.core.central_registrar import EJ_SCALE, CentralRegistrar
 from pyworldx.core.quantities import Quantity
 
 
@@ -80,3 +79,19 @@ def test_allocate_handles_no_demands() -> None:
     from pyworldx.core.central_registrar import CentralRegistrar
     cr = CentralRegistrar(enabled=True)
     assert cr._allocate(total_supply=100.0, demands=[]) == {}
+
+
+def test_allocate_full_supply_returns_unity_multiplier() -> None:
+    """Supply at or above demand yields a unity multiplier."""
+    from pyworldx.core.central_registrar import CentralRegistrar, EnergyDemand
+
+    cr = CentralRegistrar(enabled=True)
+    demands = [
+        EnergyDemand(
+            sector_name="s",
+            demand=10.0,
+            liquid_funds=1.0,
+            security_value=1.0,
+        ),
+    ]
+    assert cr._allocate(total_supply=15.0, demands=demands) == {"s": 1.0}

@@ -49,6 +49,18 @@ class TestGetStream:
         assert "my_stream" in ss.draws_used
         assert ss.draws_used["my_stream"] == 0
 
+    def test_repeated_get_stream_reuses_seed_and_draw_count(self) -> None:
+        ss = StochasticState(master_seed=42)
+        gen1 = ss.get_stream("alpha")
+        seed = ss.stream_seeds["alpha"]
+        ss.record_draws("alpha", 3)
+
+        gen2 = ss.get_stream("alpha")
+
+        assert ss.stream_seeds["alpha"] == seed
+        assert ss.draws_used["alpha"] == 3
+        np.testing.assert_array_equal(gen1.random(5), gen2.random(5))
+
 
 class TestRecordDraws:
     def test_tracks_usage(self) -> None:

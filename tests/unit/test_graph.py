@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import pytest
 
 from pyworldx.core.graph import (
+    CircularDependencyError,
+    _build_execution_order,
+    _match_cycles_to_declarations,
     build_dependency_graph,
 )
 from pyworldx.core.quantities import DIMENSIONLESS, Quantity
 from pyworldx.sectors.base import RunContext
-
 
 # ── Mock sectors for testing ─────────────────────────────────────────────
 
@@ -239,7 +242,9 @@ class TestDependencyGraph:
     def test_canonical_rip_graph(self) -> None:
         """The R-I-P canonical model should produce correct graph."""
         from pyworldx.sectors.rip_sectors import (
-            IndustrySector, PollutionSector, ResourceSector,
+            IndustrySector,
+            PollutionSector,
+            ResourceSector,
         )
         sectors = [ResourceSector(), IndustrySector(), PollutionSector()]
         sub_stepped = {"resources"}
@@ -256,7 +261,9 @@ class TestDependencyGraph:
     def test_multirate_boundary_not_a_loop(self) -> None:
         """R<->I crosses multi-rate boundary — should NOT be detected as loop."""
         from pyworldx.sectors.rip_sectors import (
-            IndustrySector, PollutionSector, ResourceSector,
+            IndustrySector,
+            PollutionSector,
+            ResourceSector,
         )
         sectors = [ResourceSector(), IndustrySector(), PollutionSector()]
         sub_stepped = {"resources"}
@@ -264,3 +271,68 @@ class TestDependencyGraph:
         # Only I<->P loop, NOT R<->I
         for loop in graph.loops:
             assert "resources" not in loop.sector_names
+
+
+class _CycleStubSector:
+    def __init__(self, name: str, reads: list[str], writes: list[str]) -> None:
+        self.name = name
+        self._reads = reads
+        self._writes = writes
+
+    def declares_reads(self) -> list[str]:
+        return self._reads
+
+    def declares_writes(self) -> list[str]:
+        return self._writes
+
+    def algebraic_loop_hints(self) -> list[dict[str, object]]:
+        return []
+
+
+class TestCycleMatchingEdgeCases:
+    def test_duplicate_cycle_skipped(self) -> None:
+        a = _CycleStubSector("a", ["y"], ["x"])
+        b = _CycleStubSector("b", ["x"], ["y"])
+        result = _match_cycles_to_declarations(
+            cycles=[["a", "b"], ["b", "a"]],
+            declared_loops=[],
+            sectors=[a, b],
+        )
+        assert len(result) == 1
+        assert result[0].sector_names == ["a", "b"]
+        assert set(result[0].variables) == {"x", "y"}
+        assert result[0].declared is False
+
+    def test_cycle_with_unknown_sector_ignored(self) -> None:
+        a = _CycleStubSector("a", ["y"], ["x"])
+        result = _match_cycles_to_declarations(
+            cycles=[["a", "ghost"]],
+            declared_loops=[],
+            sectors=[a],
+        )
+        assert len(result) == 1
+        assert result[0].sector_names == ["a", "ghost"]
+        assert result[0].variables == []
+
+
+class TestBuildExecutionOrderEdgeCases:
+    def test_skips_cross_rate_dependency(self) -> None:
+        order = _build_execution_order(
+            all_edges={"slow": {"fast"}},
+            sub_stepped={"fast"},
+            single_rate={"slow"},
+            loop_groups=[],
+        )
+        assert order == ["fast", "slow"]
+
+    def test_raises_on_unresolved_cycle(self) -> None:
+        with pytest.raises(
+            CircularDependencyError,
+            match="Could not topologically sort",
+        ):
+            _build_execution_order(
+                all_edges={"a": {"b"}, "b": {"a"}},
+                sub_stepped=set(),
+                single_rate={"a", "b"},
+                loop_groups=[],
+            )

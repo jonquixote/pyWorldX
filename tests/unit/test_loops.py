@@ -11,7 +11,6 @@ from pyworldx.core.loops import (
 from pyworldx.core.quantities import DIMENSIONLESS, Quantity
 from pyworldx.sectors.base import RunContext
 
-
 # ── Mock sectors for loop testing ────────────────────────────────────────
 
 class ContractiveSectorA:
@@ -122,6 +121,38 @@ class DivergentSectorB:
 
     def declares_writes(self) -> list[str]:
         return ["out_b"]
+
+
+class DuplicateOutputSector:
+    """Declares the same output twice to exercise loop-variable deduplication."""
+
+    name = "dup_out"
+    version = "1.0"
+    timestep_hint = None
+
+    def init_stocks(self, ctx: RunContext) -> dict[str, Quantity]:
+        return {}
+
+    def compute(
+        self,
+        t: float,
+        stocks: dict[str, Quantity],
+        inputs: dict[str, Quantity],
+        ctx: RunContext,
+    ) -> dict[str, Quantity]:
+        return {"out": Quantity(1.0, DIMENSIONLESS)}
+
+    def algebraic_loop_hints(self) -> list[dict[str, object]]:
+        return []
+
+    def metadata(self) -> dict[str, object]:
+        return {"conservation_groups": []}
+
+    def declares_reads(self) -> list[str]:
+        return []
+
+    def declares_writes(self) -> list[str]:
+        return ["out", "out"]
 
 
 # ── Tests ────────────────────────────────────────────────────────────────
@@ -256,3 +287,18 @@ class TestAlgebraicLoopSolver:
         assert shared["industrial_output"].magnitude > 0
         assert shared["pollution_efficiency"].magnitude > 0
         assert shared["pollution_efficiency"].magnitude <= 1.0
+
+    def test_duplicate_output_declaration_deduplicated(self) -> None:
+        """A duplicated loop output should appear once in LoopResult.variables."""
+        sector = DuplicateOutputSector()
+        result = resolve_algebraic_loop(
+            loop_sectors=[sector],
+            sector_stock_map={"dup_out": {}},
+            shared={},
+            t=0.0,
+            ctx=RunContext(),
+            loop_name="dup_test",
+        )
+
+        assert result.converged
+        assert result.variables == ["out"]
