@@ -1,12 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$comment": "Coverage thresholds for orchestrator agents and CI. Portable across projects — adjust values per-repo. Values are measured ratchet floors for pyworldx (source per .coveragerc), measured 2026-12-18 on the offline default suite (Python 3.14, after coverage-gap batches): lines/statements 96.21% (4547/4726), branches 88.65% (1000/1128), functions 93.16% (368/395 named functions with non-empty executed_lines in coverage JSON, excluding the '' module pseudo-function; methods and zero-statement defs count in the denominator), combined 94.76%. Previous baseline: 91.72% (4367/4761) lines/statements, 79.26% (894/1128) branches, 86.63% (350/404) functions, 89.34% combined. Floors were raised to the restated targets (lines/statements 95, branches 88, functions 90, combined 93); py3.12 CI verification via coverage.yml remains pending owner push/dispatch. Raise floors as coverage improves; the previous flat 100% was never measured or enforced (no CI coverage step existed). Touched data_pipeline modules are at 100% lines+branches (docs/plans/PLAN_FIX_TESTS.md sections 12-13).",
+  "$comment": "Coverage thresholds for orchestrator agents and CI. Portable across projects — adjust values per-repo. Values are measured ratchet floors for pyworldx (source per .coveragerc), measured 2026-12-22 on the offline default suite after coverage-gap batch 3 (Python 3.12.16 with locked dependency pins and coverage 7.18.0, plus Python 3.14.4): lines/statements 100.00% (4815/4815), branches 100.00% (1162/1162), functions 96.75% (387/400 named functions with non-empty executed_lines in coverage JSON, excluding the '' module pseudo-function; methods and zero-statement defs count in the denominator), combined 100.00%. Previous floors: lines/statements 95, branches 88, functions 90, combined 93 (measured 99.09%/96.48%/94.25%/98.58% after batch 2). Floors were raised to 99/99/96/99 with a conservative ~1% margin below measured; py3.12 verification reproduced the exact locked-stack metrics locally (Python 3.12.16, coverage 7.18.0) and CI coverage.yml re-checks on push/PR. The 13 uncovered functions are 12 docstring-only protocol stubs (BaseAdapter, DataConnector, BaseSector) plus Quantity.__repr__ (excluded by .coveragerc's def __repr__ line); there are zero missing executable lines or branches. Raise floors as coverage improves; the previous flat 100% was never measured or enforced (no CI coverage step existed). Touched data_pipeline modules are at 100% lines+branches (docs/plans/PLAN_FIX_TESTS.md sections 12-13).",
   "thresholds": {
-    "lines": 95,
-    "branches": 88,
-    "functions": 90,
-    "statements": 95,
-    "combined": 93
+    "lines": 99,
+    "branches": 99,
+    "functions": 96,
+    "statements": 99,
+    "combined": 99
   },
   "enforcement": {
     "command": "coverage run --branch -m pytest && coverage json -o coverage.json && python scripts/check_coverage.py coverage.json",
