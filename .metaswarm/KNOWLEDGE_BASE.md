@@ -174,3 +174,40 @@ The following were scoped out of Phase 2 and must NOT be implemented until Phase
 - N-region engine wrapper
 - Dynamic phosphorus recycling control beyond static PRR floor
 - Energy ceiling capital-investment semantics (Registrar redesign)
+
+---
+
+## Data Pipeline Mapping Learnings (2026-12-22)
+
+### Transform-chain mapping gate
+
+- `run_transform_chain` only aligns rows whose mapping supplies `year_col`
+  and `value_col` after normalization. A raw source with no `EntityMapping`
+  is silently skipped, which is why each source needs at least one entry.
+- `normalize_source` dispatches by source-id prefix in
+  `NORMALIZER_REGISTRY` insertion order. Add new prefixes without shadowing
+  an earlier prefix.
+- When `country_filter=None`, `_standardize_aligned` drops `country_code`
+  from the aligned output; tests should assert against the aligned schema.
+
+### EIA international rows
+
+- `normalize_eia` now branches on international columns (`countryRegionId`,
+  `productName`, `activityName`, `countryRegionTypeId`). International rows
+  must stay one row per country/product/activity/unit; summing by year mixes
+  units and double-counts regional aggregates.
+- Map `WORL` → `World`, keep `countryRegionTypeId == "c"` plus World, and
+  exclude other region aggregates (e.g. `OECD`) in the normalizer.
+- `eia_international` maps `Primary energy` + `Consumption` + `QBTU` to
+  `energy.primary_consumption` in TWh (1 QBTU = 293.0710701722222 TWh),
+  aggregating via `aggregate_world` with `world_value="World"`.
+
+### GCB and SSURGO
+
+- GCB fossil and land-use CO2 are in GtCO2/yr; mappings convert to MtCO2
+  (`unit_conversion` factor `1000.0`) for `emissions.co2_fossil` and
+  `emissions.land_use_co2`.
+- SSURGO/STATSGO2 raw rows are horizon-level with no year or country. The
+  `usda_ssurgo` normalizer averages each property across horizon rows into a
+  single USA snapshot stamped with the `fetched_at` year (or current UTC year
+  if absent); the connector now stamps `fetched_at` on raw rows.
