@@ -12,7 +12,7 @@ one or more ontology entities. The mapper defines:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
 
 
 @dataclass
@@ -29,16 +29,16 @@ class EntityMapping:
     entity: str
     
     # Column name mappings
-    country_col: Optional[str] = None
-    year_col: Optional[str] = None
-    value_col: Optional[str] = None
-    unit_col: Optional[str] = "unit"
+    country_col: str | None = None
+    year_col: str | None = None
+    value_col: str | None = None
+    unit_col: str | None = "unit"
 
     # Transform pipeline to apply (in order)
     transforms: list[TransformSpec] = field(default_factory=list)
 
     # Unit of the final aligned value
-    unit: Optional[str] = None
+    unit: str | None = None
 
     # Country filtering: "world" for World aggregate only,
     # "all" for all countries, None for no country filtering,
@@ -154,6 +154,32 @@ ONTOLOGY_MAP: dict[str, list[EntityMapping]] = {
             country_filter="world",
             world_country_code="World",
             world_area_name="World",
+        ),
+    ],
+
+    # ── Global Carbon Budget (GCB) ──────────────────────────────
+    # Raw fluxes are GtCO2/yr (global, no country dimension). Convert
+    # to Mt_CO2 (×1000) to match the canonical emissions entities.
+    "gcb_carbon_budget": [
+        EntityMapping(
+            entity="emissions.co2_fossil",
+            year_col="year",
+            value_col="fossil_emissions",
+            unit="Mt_CO2",
+            transforms=[
+                TransformSpec("unit_conversion", {"factor": 1000.0}),
+            ],
+            country_filter=None,  # Single global series
+        ),
+        EntityMapping(
+            entity="emissions.land_use_co2",
+            year_col="year",
+            value_col="land_use_change_emissions",
+            unit="Mt_CO2",
+            transforms=[
+                TransformSpec("unit_conversion", {"factor": 1000.0}),
+            ],
+            country_filter=None,  # Single global series
         ),
     ],
 
