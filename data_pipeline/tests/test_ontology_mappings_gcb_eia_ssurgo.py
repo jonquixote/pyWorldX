@@ -10,11 +10,13 @@ import pytest
 
 from data_pipeline.alignment.map import get_mappings
 from data_pipeline.config import PipelineConfig
+from data_pipeline.connectors.gcb import fetch_gcb
 from data_pipeline.connectors.ssurgo import fetch_ssurgo
 from data_pipeline.storage.metadata_db import init_db
 from data_pipeline.storage.parquet_store import read_raw, write_raw
 from data_pipeline.transforms.chain import run_transform_chain
 from data_pipeline.transforms.normalize import normalize_source
+from pyworldx.data.bridge import DataBridge
 
 
 @pytest.fixture
@@ -45,10 +47,50 @@ class TestGcbMapping:
         )
         for mapping in mappings.values():
             assert mapping.unit == "Mt_CO2"
+            assert mapping.country_col == "country_code"
             assert mapping.country_filter is None
             assert len(mapping.transforms) == 1
             assert mapping.transforms[0].name == "unit_conversion"
             assert mapping.transforms[0].kwargs["factor"] == pytest.approx(1000.0)
+
+    def test_normalizer_stamps_world_country_code(self) -> None:
+        raw = pd.DataFrame({
+            "year": [2020, 2021],
+            "fossil_emissions": [10.0, 11.0],
+            "source_id": ["gcb_carbon_budget", "gcb_carbon_budget"],
+        })
+        result = normalize_source(raw, "gcb_carbon_budget")
+        assert result["country_code"].tolist() == ["World", "World"]
+
+        existing = raw.assign(country_code=[None, "World"])
+        filled = normalize_source(existing, "gcb_carbon_budget")
+        assert filled["country_code"].tolist() == ["World", "World"]
+
+    def test_connector_stamps_world_country_code(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        csv_bytes = (
+            b"Year,fossil_carbon,land-use_change,atmosphere,ocean,land\n"
+            b"2020,10.0,2.0,5.0,2.5,3.0\n"
+        )
+
+        def fake_cache(**kwargs: object) -> tuple[bytes, str, bool]:
+            return csv_bytes, "sha", False
+
+        monkeypatch.setattr(
+            "data_pipeline.connectors.gcb.fetch_with_cache", fake_cache
+        )
+        config = PipelineConfig(
+            raw_dir=tmp_path / "raw",
+            aligned_dir=tmp_path / "aligned",
+            cache_dir=tmp_path / "cache",
+            metadata_db=tmp_path / "metadata.db",
+        )
+        result = fetch_gcb(config)
+        assert result.status == "success"
+        raw = read_raw("gcb_carbon_budget", config.raw_dir)
+        assert raw is not None
+        assert raw["country_code"].tolist() == ["World"]
 
     def test_chain_converts_gtco2_to_mtco2(
         self, workspace: tuple[Path, Path, Path]
@@ -82,13 +124,50 @@ class TestGcbMapping:
         fossil = by_entity["emissions.co2_fossil"]
         assert fossil["year"].tolist() == [2020, 2021]
         assert fossil["value"].tolist() == pytest.approx([10000.0, 11000.0])
+        assert fossil["country_code"].tolist() == ["World", "World"]
         assert set(fossil["unit"]) == {"Mt_CO2"}
         assert set(fossil["source_id"]) == {"gcb_carbon_budget"}
 
         land_use = by_entity["emissions.land_use_co2"]
         assert land_use["year"].tolist() == [2020, 2021]
         assert land_use["value"].tolist() == pytest.approx([2000.0, 2500.0])
+        assert land_use["country_code"].tolist() == ["World", "World"]
         assert set(land_use["unit"]) == {"Mt_CO2"}
+
+    def test_gcb_rows_survive_mixed_source_world_filter(
+        self, workspace: tuple[Path, Path, Path]
+    ) -> None:
+        raw_dir, aligned_dir, db_path = workspace
+        gcb_raw = pd.DataFrame({
+            "year": [2019, 2020, 2021],
+            "fossil_emissions": [10.0, 11.0, 12.0],
+            "land_use_change_emissions": [2.0, 2.1, 2.2],
+            "source_id": ["gcb_carbon_budget"] * 3,
+            "source_variable": ["carbon_flux_partitioning_gtco2"] * 3,
+        })
+        gcp_raw = pd.DataFrame({
+            "country": ["World", "World", "World"],
+            "country_code": ["World", "World", "World"],
+            "year": [2010, 2011, 2012],
+            "co2_mt": [30000.0, 31000.0, 32000.0],
+            "source_id": ["gcp_fossil_co2"] * 3,
+            "source_variable": ["fossil_co2_emissions"] * 3,
+        })
+        write_raw(gcb_raw, "gcb_carbon_budget", raw_dir)
+        write_raw(gcp_raw, "gcp_fossil_co2", raw_dir)
+
+        run_transform_chain("gcb_carbon_budget", raw_dir, aligned_dir, db_path)
+        run_transform_chain("gcp_fossil_co2", raw_dir, aligned_dir, db_path)
+
+        aligned = pd.read_parquet(aligned_dir / "emissions_co2_fossil.parquet")
+        assert set(aligned["country_code"]) == {"World"}
+        targets = DataBridge().load_targets(aligned_dir)
+        target = next(
+            t for t in targets if t.variable_name == "pollution_generation"
+        )
+        assert sorted(target.years.tolist()) == [
+            2010, 2011, 2012, 2019, 2020, 2021,
+        ]
 
 
 def _eia_international_frame() -> pd.DataFrame:

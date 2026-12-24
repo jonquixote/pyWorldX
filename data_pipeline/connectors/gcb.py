@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import io
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pandas as pd
 import requests  # type: ignore[import-untyped]
@@ -54,9 +54,9 @@ def fetch_gcb(config: PipelineConfig) -> FetchResult:
     try:
         df = pd.read_csv(io.BytesIO(content))
         
-        # Mapping Robbie Andrew CSV columns to standard pipeline names
-        # Note: Values are in GtCO2/yr. Conversion to GtC/yr (divide by 3.664) 
-        # should happen in alignment/transforms.
+        # Mapping Robbie Andrew CSV columns to standard pipeline names.
+        # Values are in GtCO2/yr; the alignment mapping converts to MtCO2
+        # (multiply by 1000) for the canonical emissions entities.
         column_map = {
             "Year": "year",
             "fossil_carbon": "fossil_emissions",
@@ -71,6 +71,7 @@ def fetch_gcb(config: PipelineConfig) -> FetchResult:
         df["year"] = pd.to_numeric(df["year"], errors="coerce")
         df = df.dropna(subset=["year"])
 
+        df["country_code"] = "World"
         df["source_id"] = source_id
         df["source_variable"] = "carbon_flux_partitioning_gtco2"
         
@@ -81,7 +82,7 @@ def fetch_gcb(config: PipelineConfig) -> FetchResult:
         record_source_version(
             config.metadata_db, "gcb", "2024_v1_ra",
             checksum=sha or "", records=records,
-            fetched_at=datetime.now(timezone.utc).isoformat(),
+            fetched_at=datetime.now(UTC).isoformat(),
             url=URL, fmt="csv",
         )
         duration = time.time() - t0
@@ -95,7 +96,7 @@ def fetch_gcb(config: PipelineConfig) -> FetchResult:
             records_fetched=records, checksum_sha256=sha,
             cache_hit=cache_hit,
         )
-    except Exception as e:
+    except (KeyError, OSError, ValueError) as e:
         duration = time.time() - t0
         record_fetch(
             config.metadata_db, source_id, "error",

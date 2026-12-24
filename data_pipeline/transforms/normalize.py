@@ -50,6 +50,17 @@ def normalize_source(df: pd.DataFrame, source_id: str) -> pd.DataFrame:
     return df
 
 
+@register_normalizer("gcb_")
+def normalize_gcb(df: pd.DataFrame) -> pd.DataFrame:
+    """Stamp GCB's global rows with explicit World country provenance."""
+    result = df.copy()
+    if "country_code" in result.columns:
+        result["country_code"] = result["country_code"].fillna("World")
+    else:
+        result["country_code"] = "World"
+    return result
+
+
 # ── World Bank Normalizer ──────────────────────────────────────────────
 
 @register_normalizer("world_bank_")

@@ -160,26 +160,30 @@ ONTOLOGY_MAP: dict[str, list[EntityMapping]] = {
     # ── Global Carbon Budget (GCB) ──────────────────────────────
     # Raw fluxes are GtCO2/yr (global, no country dimension). Convert
     # to Mt_CO2 (×1000) to match the canonical emissions entities.
+    # The GCB normalizer/connector stamp country_code="World" so these
+    # rows survive DataBridge's world-aggregate filter in mixed files.
     "gcb_carbon_budget": [
         EntityMapping(
             entity="emissions.co2_fossil",
+            country_col="country_code",
             year_col="year",
             value_col="fossil_emissions",
             unit="Mt_CO2",
             transforms=[
                 TransformSpec("unit_conversion", {"factor": 1000.0}),
             ],
-            country_filter=None,  # Single global series
+            country_filter=None,  # Single global series (World)
         ),
         EntityMapping(
             entity="emissions.land_use_co2",
+            country_col="country_code",
             year_col="year",
             value_col="land_use_change_emissions",
             unit="Mt_CO2",
             transforms=[
                 TransformSpec("unit_conversion", {"factor": 1000.0}),
             ],
-            country_filter=None,  # Single global series
+            country_filter=None,  # Single global series (World)
         ),
     ],
 
