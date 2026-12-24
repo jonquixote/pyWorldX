@@ -294,24 +294,35 @@ def _normalize_eia_international(df: pd.DataFrame) -> pd.DataFrame:
 
     International rows carry country/region, product, activity and unit
     dimensions; summing by year would mix units and double-count
-    regional aggregates. Keep country rows plus the World (``WORL``)
-    aggregate, preserving series columns for downstream filtering.
+    regional aggregates. Keep verified country rows plus the World
+    (``WORL``) aggregate. When region type metadata is absent, only the
+    World row is trusted rather than aggregating unclassified rows.
     """
+    empty_columns = [
+        "year", "value", "unit", "country_code", "source_id",
+    ]
+    if (
+        not {"period", "date"} & set(df.columns)
+        or "value" not in df.columns
+        or not {"countryRegionId", "countryRegionName"} & set(df.columns)
+    ):
+        return pd.DataFrame(columns=empty_columns)
+
     result = pd.DataFrame(index=df.index)
 
     if "period" in df.columns:
         result["year"] = pd.to_numeric(df["period"], errors="coerce").astype("Int64")
-    elif "date" in df.columns:
-        result["year"] = pd.to_datetime(df["date"]).dt.year
+    else:
+        result["year"] = pd.to_datetime(
+            df["date"], errors="coerce"
+        ).dt.year
 
-    if "value" in df.columns:
-        result["value"] = pd.to_numeric(df["value"], errors="coerce")
-
+    result["value"] = pd.to_numeric(df["value"], errors="coerce")
     result["unit"] = df.get("unit", df.get("Unit", "unknown"))
     if "countryRegionId" in df.columns:
         result["country_code"] = df["countryRegionId"].replace({"WORL": "World"})
     else:
-        result["country_code"] = df.get("countryRegionName", "USA")
+        result["country_code"] = df["countryRegionName"]
     for col in (
         "productName",
         "activityName",
@@ -324,12 +335,15 @@ def _normalize_eia_international(df: pd.DataFrame) -> pd.DataFrame:
     result["quality_flag"] = "OK"
 
     if "countryRegionTypeId" in result.columns:
-        result = result[
+        keep = (
             result["countryRegionTypeId"].eq("c")
             | result["country_code"].eq("World")
-        ]
+        )
+    else:
+        keep = result["country_code"].eq("World")
+    result = result[keep]
 
-    return result.dropna(subset=["year", "value"])
+    return result.dropna(subset=["year", "value", "country_code"])
 
 
 @register_normalizer("eia_")

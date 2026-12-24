@@ -255,6 +255,9 @@ class TestEiaInternationalMapping:
             "unit_conversion",
             "aggregate_world",
         ]
+        for transform in mapping.transforms[:3]:
+            assert transform.kwargs["case_insensitive"] is True
+            assert transform.kwargs["required"] is True
 
     def test_normalizer_preserves_series_and_drops_region_aggregates(
         self,
@@ -272,7 +275,9 @@ class TestEiaInternationalMapping:
         assert world["year"].tolist() == [2020, 2021]
         assert world["value"].tolist() == pytest.approx([100.0, 110.0])
 
-    def test_normalizer_without_region_type_keeps_rows(self) -> None:
+    def test_normalizer_without_region_type_drops_unclassified_rows(
+        self,
+    ) -> None:
         raw = pd.DataFrame({
             "period": ["2020", "2021"],
             "countryRegionId": ["WORL", "USA"],
@@ -283,7 +288,39 @@ class TestEiaInternationalMapping:
             "source_id": ["eia_international", "eia_international"],
         })
         result = normalize_source(raw, "eia_international")
-        assert result["country_code"].tolist() == ["World", "USA"]
+        assert result["country_code"].tolist() == ["World"]
+        assert result["value"].tolist() == pytest.approx([1.0])
+        assert result["year"].tolist() == [2020]
+
+    def test_normalizer_returns_empty_when_required_columns_missing(
+        self,
+    ) -> None:
+        base = pd.DataFrame({
+            "period": ["2020"],
+            "countryRegionId": ["WORL"],
+            "countryRegionTypeId": ["r"],
+            "value": ["1.0"],
+        })
+        assert normalize_source(
+            base.drop(columns=["period"]), "eia_international"
+        ).empty
+        assert normalize_source(
+            base.drop(columns=["value"]), "eia_international"
+        ).empty
+        assert normalize_source(
+            base.drop(columns=["countryRegionId"]), "eia_international"
+        ).empty
+
+    def test_normalizer_uses_region_name_when_id_missing(self) -> None:
+        raw = pd.DataFrame({
+            "period": ["2020", "2021"],
+            "countryRegionName": ["World", "United States"],
+            "countryRegionTypeId": ["r", "c"],
+            "value": ["1.0", "2.0"],
+            "source_id": ["eia_international", "eia_international"],
+        })
+        result = normalize_source(raw, "eia_international")
+        assert result["country_code"].tolist() == ["World", "United States"]
         assert result["value"].tolist() == pytest.approx([1.0, 2.0])
 
     def test_chain_outputs_primary_energy_consumption_twh(
@@ -310,6 +347,72 @@ class TestEiaInternationalMapping:
         assert set(result["unit"]) == {"TWh"}
         assert set(result["source_id"]) == {"eia_international"}
         assert set(result["source_variable"]) == {"international"}
+
+    def test_chain_does_not_double_count_region_aggregates(
+        self, workspace: tuple[Path, Path, Path]
+    ) -> None:
+        raw_dir, aligned_dir, db_path = workspace
+        base = {
+            "productId": "44",
+            "productName": "primary energy",
+            "activityId": "2",
+            "activityName": "consumption",
+            "unit": "qbtu",
+            "source_id": "eia_international",
+            "source_variable": "international",
+        }
+        raw = pd.DataFrame([
+            {
+                **base, "period": "2020", "countryRegionId": "WORL",
+                "countryRegionTypeId": "r", "value": "100.0",
+            },
+            {
+                **base, "period": "2020", "countryRegionId": "USA",
+                "countryRegionTypeId": "c", "value": "20.0",
+            },
+            {
+                **base, "period": "2021", "countryRegionId": "USA",
+                "countryRegionTypeId": "c", "value": "25.0",
+            },
+            {
+                **base, "period": "2021", "countryRegionId": "FRA",
+                "countryRegionTypeId": "c", "value": "10.0",
+            },
+            {
+                **base, "period": "2021", "countryRegionId": "OECD",
+                "countryRegionTypeId": "r", "value": "50.0",
+            },
+        ])
+        write_raw(raw, "eia_international", raw_dir)
+
+        paths = run_transform_chain(
+            "eia_international", raw_dir, aligned_dir, db_path
+        )
+
+        assert len(paths) == 1
+        result = pd.read_parquet(paths[0]).sort_values("year")
+        assert result["country_code"].tolist() == ["World", "World"]
+        assert result["year"].tolist() == [2020, 2021]
+        assert result["value"].tolist() == pytest.approx([
+            100.0 * 293.0710701722222,
+            35.0 * 293.0710701722222,
+        ])
+
+    def test_chain_rejects_missing_filter_column(
+        self, workspace: tuple[Path, Path, Path]
+    ) -> None:
+        raw_dir, aligned_dir, db_path = workspace
+        raw = pd.DataFrame({
+            "period": ["2020"],
+            "countryRegionId": ["WORL"],
+            "countryRegionTypeId": ["r"],
+            "value": ["1.0"],
+            "source_id": ["eia_international"],
+        })
+        write_raw(raw, "eia_international", raw_dir)
+        assert run_transform_chain(
+            "eia_international", raw_dir, aligned_dir, db_path
+        ) == []
 
 
 def _ssurgo_frame() -> pd.DataFrame:

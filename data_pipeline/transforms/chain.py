@@ -7,8 +7,9 @@ and writes aligned Parquet to the aligned store.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable, Optional, cast
+from typing import Any, cast
 
 import pandas as pd
 
@@ -173,16 +174,31 @@ def transform_filter_rows(
     mapping: EntityMapping,
     **kwargs: Any,
 ) -> pd.DataFrame:
-    """Filter rows by column value."""
+    """Filter rows by column value, optionally case-insensitively."""
     column = cast("str | None", kwargs.get("column"))
     value = kwargs.get("value")
-    
-    if column and column in df.columns and value is not None:
+    required = bool(kwargs.get("required", False))
+
+    if not column or column not in df.columns:
+        if required:
+            raise ValueError(f"filter_rows: missing column {column!r}")
+        return df
+    if value is None:
+        if required:
+            raise ValueError(
+                f"filter_rows: missing value for column {column!r}"
+            )
+        return df
+
+    if kwargs.get("case_insensitive"):
+        mask = (
+            df[column].astype("string").str.strip().str.casefold()
+            == str(value).strip().casefold()
+        ).fillna(False)
+    else:
         # Cast only: value is Any from kwargs, making the mask Any.
         mask = cast("pd.Series[bool]", df[column] == value)
-        return df[mask].copy()
-    
-    return df
+    return df[mask].copy()
 
 
 @register_transform("imf_weo_parse")
@@ -210,7 +226,7 @@ def transform_nebel_2023_parse(
 def transform_derive_per_capita(
     df: pd.DataFrame,
     mapping: EntityMapping,
-    raw_dir: Optional[Path] = None,
+    raw_dir: Path | None = None,
     **kwargs: Any,
 ) -> pd.DataFrame:
     """Derive per-capita values by dividing value by population.
@@ -323,7 +339,7 @@ def run_transform_chain(
         List of paths to written aligned Parquet files.
     """
     import time
-    from datetime import datetime, timezone
+    from datetime import UTC, datetime
     
     # Get ontology mappings for this source
     mappings = get_mappings(source_id)
@@ -333,7 +349,7 @@ def run_transform_chain(
     # Read raw data (guarded: corrupt parquet must not abort direct callers)
     try:
         df = read_raw(source_id, raw_dir)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - isolate failures
         _record_transform_best_effort(
             db_path,
             transform_name=f"read:{source_id}",
@@ -351,7 +367,7 @@ def run_transform_chain(
     from data_pipeline.transforms.normalize import normalize_source
     try:
         df = normalize_source(df, source_id)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - isolate failures
         _record_transform_best_effort(
             db_path,
             transform_name=f"normalize:{source_id}",
@@ -376,7 +392,7 @@ def run_transform_chain(
 
     try:
         init_db(db_path)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - isolate failures
         _record_transform_best_effort(
             db_path,
             transform_name=f"init:{source_id}",
@@ -406,7 +422,7 @@ def run_transform_chain(
                 if "raw_dir" in t_kwargs or transform_fn.__code__.co_varnames[3:4] == ("raw_dir",):
                     t_kwargs["raw_dir"] = raw_dir
                 result_df = transform_fn(result_df, mapping, **t_kwargs)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - isolate failures
                 # Record failure and skip this entity
                 time.time() - t0
                 _record_transform_best_effort(
@@ -435,10 +451,10 @@ def run_transform_chain(
                             input_sources=source_id,
                             output_entities=entity,
                             records_written=len(aligned_df),
-                            started_at=datetime.now(timezone.utc).isoformat(),
-                            completed_at=datetime.now(timezone.utc).isoformat(),
+                            started_at=datetime.now(UTC).isoformat(),
+                            completed_at=datetime.now(UTC).isoformat(),
                         )
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001 - isolate failures
                     _record_transform_best_effort(
                         db_path,
                         transform_name=f"chain:{source_id}",
@@ -478,7 +494,7 @@ def run_all_transforms(
     for source_id in source_ids:
         try:
             paths = run_transform_chain(source_id, raw_dir, aligned_dir, db_path)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - isolate failures
             # Per-source isolation: one bad source must not abort the rest.
             _record_transform_best_effort(
                 db_path,

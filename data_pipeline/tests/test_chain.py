@@ -102,6 +102,42 @@ class TestFilterRows:
         result = transform_filter_rows(df, mapping, column="missing", value="A")
         assert len(result) == 3
 
+    def test_case_insensitive_filter(self):
+        df = pd.DataFrame({
+            "item": ["Primary Energy", " primary energy ", "Petroleum"],
+            "value": [1, 2, 3],
+        })
+        mapping = EntityMapping(entity="test")
+        result = transform_filter_rows(
+            df,
+            mapping,
+            column="item",
+            value="Primary energy",
+            case_insensitive=True,
+        )
+        assert len(result) == 2
+        assert result["value"].tolist() == [1, 2]
+
+    def test_required_missing_column_raises(self):
+        df = pd.DataFrame({"value": [1, 2, 3]})
+        mapping = EntityMapping(entity="test")
+        with pytest.raises(ValueError, match="missing column"):
+            transform_filter_rows(
+                df,
+                mapping,
+                column="missing",
+                value="A",
+                required=True,
+            )
+
+    def test_required_missing_value_raises(self):
+        df = pd.DataFrame({"item": ["A"]})
+        mapping = EntityMapping(entity="test")
+        with pytest.raises(ValueError, match="missing value"):
+            transform_filter_rows(
+                df, mapping, column="item", required=True
+            )
+
 
 # ── interpolate_annual tests ──────────────────────────────────────────
 

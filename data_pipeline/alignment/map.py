@@ -893,14 +893,20 @@ ONTOLOGY_MAP: dict[str, list[EntityMapping]] = {
                 TransformSpec("filter_rows", {
                     "column": "productName",
                     "value": "Primary energy",
+                    "case_insensitive": True,
+                    "required": True,
                 }),
                 TransformSpec("filter_rows", {
                     "column": "activityName",
                     "value": "Consumption",
+                    "case_insensitive": True,
+                    "required": True,
                 }),
                 TransformSpec("filter_rows", {
                     "column": "unit",
                     "value": "QBTU",
+                    "case_insensitive": True,
+                    "required": True,
                 }),
                 # 1 quadrillion Btu = 293.0710701722222 TWh.
                 TransformSpec("unit_conversion", {"factor": 293.0710701722222}),
