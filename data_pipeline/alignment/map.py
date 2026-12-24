@@ -922,11 +922,12 @@ ONTOLOGY_MAP: dict[str, list[EntityMapping]] = {
     ],
 
     # ── USDA SSURGO soil properties ────────────────────────────
-    # Static US soil survey snapshot: the normalizer averages horizon
-    # rows into one USA snapshot row stamped with the fetch year.
+    # Static US soil survey snapshot: the normalizer averages weighted
+    # horizon rows into one USA snapshot row stamped with the fetch year.
     "usda_ssurgo_phosphorus_soc": [
         EntityMapping(
             entity="soil.organic_matter_pct",
+            country_col="country_code",
             year_col="year",
             value_col="organic_matter_pct",
             unit="percent",
@@ -935,6 +936,7 @@ ONTOLOGY_MAP: dict[str, list[EntityMapping]] = {
         ),
         EntityMapping(
             entity="soil.ph_water",
+            country_col="country_code",
             year_col="year",
             value_col="ph_water",
             unit="pH",
@@ -943,6 +945,7 @@ ONTOLOGY_MAP: dict[str, list[EntityMapping]] = {
         ),
         EntityMapping(
             entity="soil.total_phosphorus",
+            country_col="country_code",
             year_col="year",
             value_col="total_phosphorus",
             unit="percent",
@@ -951,6 +954,7 @@ ONTOLOGY_MAP: dict[str, list[EntityMapping]] = {
         ),
         EntityMapping(
             entity="soil.bray1_phosphorus",
+            country_col="country_code",
             year_col="year",
             value_col="bray1_phosphorus",
             unit="mg/kg",

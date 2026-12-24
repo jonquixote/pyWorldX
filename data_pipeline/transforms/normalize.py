@@ -401,13 +401,15 @@ def normalize_eia(df: pd.DataFrame) -> pd.DataFrame:
 
 @register_normalizer("usda_ssurgo")
 def normalize_ssurgo(df: pd.DataFrame) -> pd.DataFrame:
-    """Aggregate SSURGO horizon rows into a national snapshot.
+    """Aggregate SSURGO horizon rows into a weighted national snapshot.
 
     SSURGO/STATSGO2 is a static soil survey with one row per horizon and
     no year or country columns. Average each soil property across the
     supplied horizons (ignoring nulls) into a single USA snapshot row
     stamped with the fetch year from ``fetched_at`` (or the current UTC
-    year when absent).
+    year when absent). Weights are map-unit acres × component percent ×
+    horizon thickness; missing/non-positive factors fall back to 1.0 so
+    legacy frames without weighting columns remain unweighted.
     """
     property_cols = [
         col for col in (
@@ -421,6 +423,41 @@ def normalize_ssurgo(df: pd.DataFrame) -> pd.DataFrame:
     if not property_cols:
         return df
 
+    result_cols = [
+        "year", "country_code", "source_id", "source_variable",
+        *property_cols,
+    ]
+    if df.empty:
+        return pd.DataFrame(columns=result_cols)
+
+    weights = pd.Series(1.0, index=df.index, dtype=float)
+    for col in ("mapunit_acres", "component_pct"):
+        if col in df.columns:
+            values = pd.to_numeric(df[col], errors="coerce")
+            weights = weights * values.where(values > 0).fillna(1.0)
+    if "hzdept_r" in df.columns and "hzdepb_r" in df.columns:
+        thickness = (
+            pd.to_numeric(df["hzdepb_r"], errors="coerce")
+            - pd.to_numeric(df["hzdept_r"], errors="coerce")
+        )
+        weights = weights * thickness.where(thickness > 0).fillna(1.0)
+    weights = weights.where(weights > 0, 1.0)
+
+    means: dict[str, float] = {}
+    for col in property_cols:
+        values = pd.to_numeric(df[col], errors="coerce")
+        valid = values.notna()
+        if valid.any():
+            valid_weights = weights[valid]
+            means[col] = float(
+                (values[valid] * valid_weights).sum()
+                / valid_weights.sum()
+            )
+        else:
+            means[col] = float("nan")
+    if all(pd.isna(value) for value in means.values()):
+        return pd.DataFrame(columns=result_cols)
+
     snapshot_year = datetime.now(UTC).year
     if "fetched_at" in df.columns:
         fetched_years = pd.to_datetime(
@@ -429,11 +466,13 @@ def normalize_ssurgo(df: pd.DataFrame) -> pd.DataFrame:
         if not fetched_years.empty:
             snapshot_year = int(fetched_years.iloc[0])
 
-    source_id = (
-        df["source_id"].iloc[0]
-        if "source_id" in df.columns and not df.empty
-        else "usda_ssurgo_phosphorus_soc"
-    )
+    default_source_id = "usda_ssurgo_phosphorus_soc"
+    source_id = default_source_id
+    if "source_id" in df.columns:
+        valid_source_ids = df["source_id"].dropna()
+        if not valid_source_ids.empty:
+            source_id = str(valid_source_ids.iloc[0])
+
     result = pd.DataFrame({
         "year": [snapshot_year],
         "country_code": ["USA"],
@@ -441,7 +480,7 @@ def normalize_ssurgo(df: pd.DataFrame) -> pd.DataFrame:
         "source_variable": ["soil_properties"],
     })
     for col in property_cols:
-        result[col] = [pd.to_numeric(df[col], errors="coerce").mean()]
+        result[col] = [means[col]]
     return result
 
 
