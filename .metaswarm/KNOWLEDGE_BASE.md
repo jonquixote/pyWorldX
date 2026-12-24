@@ -187,8 +187,11 @@ The following were scoped out of Phase 2 and must NOT be implemented until Phase
 - `normalize_source` dispatches by source-id prefix in
   `NORMALIZER_REGISTRY` insertion order. Add new prefixes without shadowing
   an earlier prefix.
-- When `country_filter=None`, `_standardize_aligned` drops `country_code`
-  from the aligned output; tests should assert against the aligned schema.
+- `_standardize_aligned` only carries `country_code` through when the
+  mapping sets `country_col`. With `country_filter=None` and no
+  `country_col`, aligned output has no country column; tests should assert
+  against the aligned schema. Static/global sources (GCB, SSURGO) must set
+  both `country_col="country_code"` and stamp a code in the normalizer.
 
 ### EIA international rows
 
@@ -197,17 +200,25 @@ The following were scoped out of Phase 2 and must NOT be implemented until Phase
   must stay one row per country/product/activity/unit; summing by year mixes
   units and double-counts regional aggregates.
 - Map `WORL` → `World`, keep `countryRegionTypeId == "c"` plus World, and
-  exclude other region aggregates (e.g. `OECD`) in the normalizer.
+  exclude other region aggregates (e.g. `OECD`) in the normalizer. If region
+  type metadata is absent, only trusted `World` rows are retained.
 - `eia_international` maps `Primary energy` + `Consumption` + `QBTU` to
   `energy.primary_consumption` in TWh (1 QBTU = 293.0710701722222 TWh),
   aggregating via `aggregate_world` with `world_value="World"`.
+- Its `filter_rows` steps use `case_insensitive=True` and `required=True`;
+  the connector fetches with matching facets, deterministic sorting, and
+  pagination, and reports an error rather than silently truncating.
 
 ### GCB and SSURGO
 
 - GCB fossil and land-use CO2 are in GtCO2/yr; mappings convert to MtCO2
   (`unit_conversion` factor `1000.0`) for `emissions.co2_fossil` and
-  `emissions.land_use_co2`.
+  `emissions.land_use_co2`. Connector and normalizer stamp
+  `country_code="World"` so rows survive mixed-source world filtering.
 - SSURGO/STATSGO2 raw rows are horizon-level with no year or country. The
-  `usda_ssurgo` normalizer averages each property across horizon rows into a
-  single USA snapshot stamped with the `fetched_at` year (or current UTC year
-  if absent); the connector now stamps `fetched_at` on raw rows.
+  `usda_ssurgo` normalizer computes weighted averages (map-unit acres ×
+  component percent × horizon thickness, with per-factor 1.0 fallbacks)
+  into one USA snapshot stamped with the `fetched_at` year (or current UTC
+  year if absent); empty/all-null input returns an empty frame. The
+  connector orders by `chkey` and paginates keyset-style, reporting an
+  error if pagination is truncated.

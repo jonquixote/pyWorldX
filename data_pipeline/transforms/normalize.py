@@ -461,7 +461,7 @@ def normalize_ssurgo(df: pd.DataFrame) -> pd.DataFrame:
     snapshot_year = datetime.now(UTC).year
     if "fetched_at" in df.columns:
         fetched_years = pd.to_datetime(
-            df["fetched_at"], errors="coerce", utc=True
+            df["fetched_at"], errors="coerce", utc=True, format="mixed"
         ).dt.year.dropna()
         if not fetched_years.empty:
             snapshot_year = int(fetched_years.iloc[0])
