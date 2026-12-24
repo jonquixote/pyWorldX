@@ -10,8 +10,10 @@ import pytest
 
 from data_pipeline.alignment.map import get_mappings
 from data_pipeline.config import PipelineConfig
+from data_pipeline.connectors.eia import fetch_all, fetch_eia
 from data_pipeline.connectors.gcb import fetch_gcb
 from data_pipeline.connectors.ssurgo import fetch_ssurgo
+from data_pipeline.schema import FetchResult
 from data_pipeline.storage.metadata_db import init_db
 from data_pipeline.storage.parquet_store import read_raw, write_raw
 from data_pipeline.transforms.chain import run_transform_chain
@@ -413,6 +415,151 @@ class TestEiaInternationalMapping:
         assert run_transform_chain(
             "eia_international", raw_dir, aligned_dir, db_path
         ) == []
+
+
+class TestEiaConnectorFetches:
+    """EIA connector pagination, facets, and truncation handling."""
+
+    def test_fetch_eia_paginates_and_encodes_facets(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls: list[dict[str, object]] = []
+
+        class _FakeResponse:
+            def __init__(self, payload: dict[str, object]) -> None:
+                self._payload = payload
+
+            def raise_for_status(self) -> None:
+                pass
+
+            def json(self) -> dict[str, object]:
+                return self._payload
+
+        def fake_get(
+            url: str,
+            params: dict[str, object] | None = None,
+            timeout: object = None,
+        ) -> _FakeResponse:
+            call_params = dict(params or {})
+            calls.append(call_params)
+            offset = int(str(call_params.get("offset", 0)))
+            row = {
+                "period": str(2020 + offset),
+                "value": str(1.0 + offset),
+                "countryRegionId": "WORL",
+            }
+            return _FakeResponse({
+                "response": {"total": 2, "data": [row]},
+            })
+
+        monkeypatch.setattr(
+            "data_pipeline.connectors.eia.requests.get", fake_get
+        )
+        config = PipelineConfig(
+            raw_dir=tmp_path / "raw",
+            aligned_dir=tmp_path / "aligned",
+            cache_dir=tmp_path / "cache",
+            metadata_db=tmp_path / "metadata.db",
+            eia_api_key="test-key",
+        )
+        result = fetch_eia(
+            config,
+            route="international",
+            facets={
+                "productId": ["44"],
+                "activityId": ["2"],
+                "unit": ["QBTU"],
+            },
+            start_year=2020,
+            end_year=2021,
+        )
+
+        assert result.status == "success"
+        assert result.records_fetched == 2
+        assert [call["offset"] for call in calls] == [0, 1]
+        assert calls[0]["facets[productId][]"] == ["44"]
+        assert calls[0]["facets[activityId][]"] == ["2"]
+        assert calls[0]["facets[unit][]"] == ["QBTU"]
+        assert calls[0]["sort[0][column]"] == "countryRegionId"
+        assert calls[0]["sort[1][column]"] == "period"
+        assert calls[0]["sort[0][direction]"] == "asc"
+        raw = read_raw("eia_international", config.raw_dir)
+        assert raw is not None
+        assert raw["period"].tolist() == ["2020", "2021"]
+
+    def test_fetch_eia_truncation_returns_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class _FakeResponse:
+            def raise_for_status(self) -> None:
+                pass
+
+            def json(self) -> dict[str, object]:
+                return {
+                    "response": {
+                        "total": 2,
+                        "data": [{"period": "2020", "value": "1.0"}],
+                    }
+                }
+
+        monkeypatch.setattr(
+            "data_pipeline.connectors.eia.requests.get",
+            lambda *args, **kwargs: _FakeResponse(),
+        )
+        monkeypatch.setattr("data_pipeline.connectors.eia.MAX_PAGES", 1)
+        config = PipelineConfig(
+            raw_dir=tmp_path / "raw",
+            aligned_dir=tmp_path / "aligned",
+            cache_dir=tmp_path / "cache",
+            metadata_db=tmp_path / "metadata.db",
+            eia_api_key="test-key",
+        )
+        result = fetch_eia(config, route="international")
+
+        assert result.status == "error"
+        assert "truncated" in (result.error_message or "")
+        assert read_raw("eia_international", config.raw_dir) is None
+
+    def test_fetch_all_uses_international_mapping_facets(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls: list[dict[str, object]] = []
+
+        def fake_fetch(
+            config: PipelineConfig,
+            route: str = "total_energy",
+            facets: dict[str, object] | None = None,
+            start_year: int = 1900,
+            end_year: int = 2024,
+        ) -> FetchResult:
+            calls.append({
+                "route": route,
+                "facets": facets,
+                "start_year": start_year,
+                "end_year": end_year,
+            })
+            return FetchResult(source_id=f"eia_{route}", status="success")
+
+        monkeypatch.setattr("data_pipeline.connectors.eia.fetch_eia", fake_fetch)
+        config = PipelineConfig(
+            raw_dir=tmp_path / "raw",
+            aligned_dir=tmp_path / "aligned",
+            cache_dir=tmp_path / "cache",
+            metadata_db=tmp_path / "metadata.db",
+        )
+        results = fetch_all(config)
+
+        assert len(results) == 3
+        international = next(
+            call for call in calls if call["route"] == "international"
+        )
+        assert international["facets"] == {
+            "productId": ["44"],
+            "activityId": ["2"],
+            "unit": ["QBTU"],
+        }
+        assert international["start_year"] == 1960
+        assert international["end_year"] == 2024
 
 
 def _ssurgo_frame() -> pd.DataFrame:

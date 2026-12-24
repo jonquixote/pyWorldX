@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import os
 import time
-from datetime import datetime, timezone
-from typing import Any, Optional
+from datetime import UTC, datetime
+from typing import Any
 
 import pandas as pd
 import requests  # type: ignore[import-untyped]
@@ -28,6 +28,17 @@ BASE_URL = "https://api.eia.gov/v2"
 ROUTES = {
     "total_energy": "/total-energy/data",
     "co2_emissions": "/co2-emissions/data",
+    "international": "/international/data",
+}
+
+PAGE_SIZE = 5000
+MAX_PAGES = 50
+
+# Facets matching the EIA mapping: Primary energy Consumption in QBTU.
+INTERNATIONAL_FACETS: dict[str, list[str]] = {
+    "productId": ["44"],
+    "activityId": ["2"],
+    "unit": ["QBTU"],
 }
 
 
@@ -41,7 +52,7 @@ def _get_api_key(config: PipelineConfig) -> str:
 def fetch_eia(
     config: PipelineConfig,
     route: str = "total_energy",
-    facets: Optional[dict[str, Any]] = None,
+    facets: dict[str, Any] | None = None,
     start_year: int = 1900,
     end_year: int = 2024,
 ) -> FetchResult:
@@ -77,36 +88,56 @@ def fetch_eia(
         "data[]": "value",  # Explicit value column
         "start": str(start_year),
         "end": str(end_year),
-        "length": 5000,  # Max rows per request
+        "length": PAGE_SIZE,
         "offset": 0,
+        "sort[0][column]": "countryRegionId",
+        "sort[0][direction]": "asc",
+        "sort[1][column]": "period",
+        "sort[1][direction]": "asc",
     }
-    # Note: EIA v2 API facets require special encoding; skip for now
     if facets:
         for facet_name, facet_values in facets.items():
             for val in facet_values:
                 params.setdefault(f"facets[{facet_name}][]", []).append(val)
 
-    all_records = []
+    all_records: list[dict[str, Any]] = []
     requests_made = 0
-    
+    completed = False
+
     try:
-        while requests_made < 10:
+        while requests_made < MAX_PAGES:
             r = requests.get(url, params=params, timeout=120)
             r.raise_for_status()
             data = r.json()
-            
-            records_list = data.get("response", {}).get("data", [])
+
+            response = data.get("response", {})
+            records_list = response.get("data", [])
             if not records_list:
+                completed = True
                 break
-                
+
             all_records.extend(records_list)
             requests_made += 1
-            
-            if len(records_list) < 5000:
+
+            total = response.get("total")
+            total_count: int | None
+            if total is None:
+                total_count = None
+            else:
+                try:
+                    total_count = int(total)
+                except (TypeError, ValueError):
+                    total_count = None
+            if total_count is not None:
+                if len(all_records) >= total_count:
+                    completed = True
+                    break
+            elif len(records_list) < PAGE_SIZE:
+                completed = True
                 break
-                
-            params["offset"] += 5000
-            
+
+            params["offset"] = len(all_records)
+
     except requests.RequestException as e:
         duration = time.time() - t0
         scrubbed = scrub_secrets(str(e))
@@ -117,6 +148,21 @@ def fetch_eia(
         return FetchResult(
             source_id=source_id, status="error",
             error_message=scrubbed, cache_hit=False,
+        )
+
+    if not completed:
+        duration = time.time() - t0
+        error_message = (
+            f"EIA {route} response truncated after {requests_made} pages "
+            f"({len(all_records)} records); narrow facets or raise MAX_PAGES."
+        )
+        record_fetch(
+            config.metadata_db, source_id, "error",
+            error_message=error_message, duration=duration,
+        )
+        return FetchResult(
+            source_id=source_id, status="error",
+            error_message=error_message, cache_hit=False,
         )
 
     if not all_records:
@@ -138,7 +184,7 @@ def fetch_eia(
     record_source_version(
         config.metadata_db, "eia", f"v2_{route}",
         checksum="", records=records,
-        fetched_at=datetime.now(timezone.utc).isoformat(),
+        fetched_at=datetime.now(UTC).isoformat(),
         url=url, fmt="json",
     )
     duration = time.time() - t0
@@ -169,8 +215,14 @@ def fetch_all(config: PipelineConfig) -> list[FetchResult]:
     result = fetch_eia(config, route="co2_emissions", start_year=1960, end_year=2024)
     results.append(result)
 
-    # International End-Use (Sectoral Energy Consumption)
-    result = fetch_eia(config, route="international", start_year=1960, end_year=2024)
+    # International: only the series mapped into energy.primary_consumption
+    result = fetch_eia(
+        config,
+        route="international",
+        facets=INTERNATIONAL_FACETS,
+        start_year=1960,
+        end_year=2024,
+    )
     results.append(result)
 
     return results
