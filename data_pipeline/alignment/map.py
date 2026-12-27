@@ -12,7 +12,7 @@ one or more ontology entities. The mapper defines:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
 
 
 @dataclass
@@ -29,16 +29,16 @@ class EntityMapping:
     entity: str
     
     # Column name mappings
-    country_col: Optional[str] = None
-    year_col: Optional[str] = None
-    value_col: Optional[str] = None
-    unit_col: Optional[str] = "unit"
+    country_col: str | None = None
+    year_col: str | None = None
+    value_col: str | None = None
+    unit_col: str | None = "unit"
 
     # Transform pipeline to apply (in order)
     transforms: list[TransformSpec] = field(default_factory=list)
 
     # Unit of the final aligned value
-    unit: Optional[str] = None
+    unit: str | None = None
 
     # Country filtering: "world" for World aggregate only,
     # "all" for all countries, None for no country filtering,
@@ -154,6 +154,36 @@ ONTOLOGY_MAP: dict[str, list[EntityMapping]] = {
             country_filter="world",
             world_country_code="World",
             world_area_name="World",
+        ),
+    ],
+
+    # ── Global Carbon Budget (GCB) ──────────────────────────────
+    # Raw fluxes are GtCO2/yr (global, no country dimension). Convert
+    # to Mt_CO2 (×1000) to match the canonical emissions entities.
+    # The GCB normalizer/connector stamp country_code="World" so these
+    # rows survive DataBridge's world-aggregate filter in mixed files.
+    "gcb_carbon_budget": [
+        EntityMapping(
+            entity="emissions.co2_fossil",
+            country_col="country_code",
+            year_col="year",
+            value_col="fossil_emissions",
+            unit="Mt_CO2",
+            transforms=[
+                TransformSpec("unit_conversion", {"factor": 1000.0}),
+            ],
+            country_filter=None,  # Single global series (World)
+        ),
+        EntityMapping(
+            entity="emissions.land_use_co2",
+            country_col="country_code",
+            year_col="year",
+            value_col="land_use_change_emissions",
+            unit="Mt_CO2",
+            transforms=[
+                TransformSpec("unit_conversion", {"factor": 1000.0}),
+            ],
+            country_filter=None,  # Single global series (World)
         ),
     ],
 
@@ -852,7 +882,87 @@ ONTOLOGY_MAP: dict[str, list[EntityMapping]] = {
             country_filter=None,  # US only, already normalized
         ),
     ],
-    
+    "eia_international": [
+        EntityMapping(
+            entity="energy.primary_consumption",
+            country_col="country_code",
+            year_col="year",
+            value_col="value",
+            unit="TWh",
+            transforms=[
+                TransformSpec("filter_rows", {
+                    "column": "productName",
+                    "value": "Primary energy",
+                    "case_insensitive": True,
+                    "required": True,
+                }),
+                TransformSpec("filter_rows", {
+                    "column": "activityName",
+                    "value": "Consumption",
+                    "case_insensitive": True,
+                    "required": True,
+                }),
+                TransformSpec("filter_rows", {
+                    "column": "unit",
+                    "value": "QBTU",
+                    "case_insensitive": True,
+                    "required": True,
+                }),
+                # 1 quadrillion Btu = 293.0710701722222 TWh.
+                TransformSpec("unit_conversion", {"factor": 293.0710701722222}),
+                TransformSpec("aggregate_world", {
+                    "country_col": "country_code",
+                    "world_value": "World",
+                }),
+            ],
+            country_filter="world",
+            world_country_code="World",
+            world_area_name="World",
+        ),
+    ],
+
+    # ── USDA SSURGO soil properties ────────────────────────────
+    # Static US soil survey snapshot: the normalizer averages weighted
+    # horizon rows into one USA snapshot row stamped with the fetch year.
+    "usda_ssurgo_phosphorus_soc": [
+        EntityMapping(
+            entity="soil.organic_matter_pct",
+            country_col="country_code",
+            year_col="year",
+            value_col="organic_matter_pct",
+            unit="percent",
+            transforms=[],
+            country_filter=None,
+        ),
+        EntityMapping(
+            entity="soil.ph_water",
+            country_col="country_code",
+            year_col="year",
+            value_col="ph_water",
+            unit="pH",
+            transforms=[],
+            country_filter=None,
+        ),
+        EntityMapping(
+            entity="soil.total_phosphorus",
+            country_col="country_code",
+            year_col="year",
+            value_col="total_phosphorus",
+            unit="percent",
+            transforms=[],
+            country_filter=None,
+        ),
+        EntityMapping(
+            entity="soil.bray1_phosphorus",
+            country_col="country_code",
+            year_col="year",
+            value_col="bray1_phosphorus",
+            unit="mg/kg",
+            transforms=[],
+            country_filter=None,
+        ),
+    ],
+
     # ── Carbon Atlas ───────────────────────────────────────────
     "global_carbon_atlas": [
         EntityMapping(

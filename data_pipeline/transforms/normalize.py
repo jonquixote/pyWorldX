@@ -10,7 +10,9 @@ The normalized data can then be processed by the transform chain.
 from __future__ import annotations
 
 import re
-from typing import Any, Callable
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import Any
 
 import pandas as pd
 
@@ -46,6 +48,17 @@ def normalize_source(df: pd.DataFrame, source_id: str) -> pd.DataFrame:
     
     # No normalizer found — return as-is with warning columns
     return df
+
+
+@register_normalizer("gcb_")
+def normalize_gcb(df: pd.DataFrame) -> pd.DataFrame:
+    """Stamp GCB's global rows with explicit World country provenance."""
+    result = df.copy()
+    if "country_code" in result.columns:
+        result["country_code"] = result["country_code"].fillna("World")
+    else:
+        result["country_code"] = "World"
+    return result
 
 
 # ── World Bank Normalizer ──────────────────────────────────────────────
@@ -276,13 +289,82 @@ def normalize_undp(df: pd.DataFrame) -> pd.DataFrame:
 
 # ── EIA Normalizer ──────────────────────────────────────────────────
 
+def _normalize_eia_international(df: pd.DataFrame) -> pd.DataFrame:
+    """Normalize EIA v2 international rows without collapsing series.
+
+    International rows carry country/region, product, activity and unit
+    dimensions; summing by year would mix units and double-count
+    regional aggregates. Keep verified country rows plus the World
+    (``WORL``) aggregate. When region type metadata is absent, only the
+    World row is trusted rather than aggregating unclassified rows.
+    """
+    empty_columns = [
+        "year", "value", "unit", "country_code", "source_id",
+    ]
+    if (
+        not {"period", "date"} & set(df.columns)
+        or "value" not in df.columns
+        or not {"countryRegionId", "countryRegionName"} & set(df.columns)
+    ):
+        return pd.DataFrame(columns=empty_columns)
+
+    result = pd.DataFrame(index=df.index)
+
+    if "period" in df.columns:
+        result["year"] = pd.to_numeric(df["period"], errors="coerce").astype("Int64")
+    else:
+        result["year"] = pd.to_datetime(
+            df["date"], errors="coerce"
+        ).dt.year
+
+    result["value"] = pd.to_numeric(df["value"], errors="coerce")
+    result["unit"] = df.get("unit", df.get("Unit", "unknown"))
+    if "countryRegionId" in df.columns:
+        result["country_code"] = df["countryRegionId"].replace({"WORL": "World"})
+    else:
+        result["country_code"] = df["countryRegionName"]
+    for col in (
+        "productName",
+        "activityName",
+        "countryRegionTypeId",
+        "source_variable",
+    ):
+        if col in df.columns:
+            result[col] = df[col]
+    result["source_id"] = df.get("source_id", df.get("Source ID", ""))
+    result["quality_flag"] = "OK"
+
+    if "countryRegionTypeId" in result.columns:
+        keep = (
+            result["countryRegionTypeId"].eq("c")
+            | result["country_code"].eq("World")
+        )
+    else:
+        keep = result["country_code"].eq("World")
+    result = result[keep]
+
+    return result.dropna(subset=["year", "value", "country_code"])
+
+
 @register_normalizer("eia_")
 def normalize_eia(df: pd.DataFrame) -> pd.DataFrame:
     """Normalize EIA API output.
-    
+
     EIA data has 'period' as year string and 'value' as string.
-    Aggregates to annual total across all series.
+    Domestic series aggregate to annual totals across all series;
+    international rows keep country/product/activity/unit dimensions.
     """
+    if any(
+        col in df.columns
+        for col in (
+            "countryRegionId",
+            "productName",
+            "activityName",
+            "countryRegionTypeId",
+        )
+    ):
+        return _normalize_eia_international(df)
+
     result = pd.DataFrame()
     
     # Extract year from period
@@ -312,6 +394,93 @@ def normalize_eia(df: pd.DataFrame) -> pd.DataFrame:
     
     result = result.dropna(subset=["year", "value"])
     
+    return result
+
+
+# ── USDA SSURGO Normalizer ─────────────────────────────────────────
+
+@register_normalizer("usda_ssurgo")
+def normalize_ssurgo(df: pd.DataFrame) -> pd.DataFrame:
+    """Aggregate SSURGO horizon rows into a weighted national snapshot.
+
+    SSURGO/STATSGO2 is a static soil survey with one row per horizon and
+    no year or country columns. Average each soil property across the
+    supplied horizons (ignoring nulls) into a single USA snapshot row
+    stamped with the fetch year from ``fetched_at`` (or the current UTC
+    year when absent). Weights are map-unit acres × component percent ×
+    horizon thickness; missing/non-positive factors fall back to 1.0 so
+    legacy frames without weighting columns remain unweighted.
+    """
+    property_cols = [
+        col for col in (
+            "organic_matter_pct",
+            "ph_water",
+            "total_phosphorus",
+            "bray1_phosphorus",
+        )
+        if col in df.columns
+    ]
+    if not property_cols:
+        return df
+
+    result_cols = [
+        "year", "country_code", "source_id", "source_variable",
+        *property_cols,
+    ]
+    if df.empty:
+        return pd.DataFrame(columns=result_cols)
+
+    weights = pd.Series(1.0, index=df.index, dtype=float)
+    for col in ("mapunit_acres", "component_pct"):
+        if col in df.columns:
+            values = pd.to_numeric(df[col], errors="coerce")
+            weights = weights * values.where(values > 0).fillna(1.0)
+    if "hzdept_r" in df.columns and "hzdepb_r" in df.columns:
+        thickness = (
+            pd.to_numeric(df["hzdepb_r"], errors="coerce")
+            - pd.to_numeric(df["hzdept_r"], errors="coerce")
+        )
+        weights = weights * thickness.where(thickness > 0).fillna(1.0)
+    weights = weights.where(weights > 0, 1.0)
+
+    means: dict[str, float] = {}
+    for col in property_cols:
+        values = pd.to_numeric(df[col], errors="coerce")
+        valid = values.notna()
+        if valid.any():
+            valid_weights = weights[valid]
+            means[col] = float(
+                (values[valid] * valid_weights).sum()
+                / valid_weights.sum()
+            )
+        else:
+            means[col] = float("nan")
+    if all(pd.isna(value) for value in means.values()):
+        return pd.DataFrame(columns=result_cols)
+
+    snapshot_year = datetime.now(UTC).year
+    if "fetched_at" in df.columns:
+        fetched_years = pd.to_datetime(
+            df["fetched_at"], errors="coerce", utc=True, format="mixed"
+        ).dt.year.dropna()
+        if not fetched_years.empty:
+            snapshot_year = int(fetched_years.iloc[0])
+
+    default_source_id = "usda_ssurgo_phosphorus_soc"
+    source_id = default_source_id
+    if "source_id" in df.columns:
+        valid_source_ids = df["source_id"].dropna()
+        if not valid_source_ids.empty:
+            source_id = str(valid_source_ids.iloc[0])
+
+    result = pd.DataFrame({
+        "year": [snapshot_year],
+        "country_code": ["USA"],
+        "source_id": [source_id],
+        "source_variable": ["soil_properties"],
+    })
+    for col in property_cols:
+        result[col] = [means[col]]
     return result
 
 
