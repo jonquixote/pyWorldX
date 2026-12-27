@@ -409,7 +409,9 @@ def normalize_ssurgo(df: pd.DataFrame) -> pd.DataFrame:
     stamped with the fetch year from ``fetched_at`` (or the current UTC
     year when absent). Weights are map-unit acres × component percent ×
     horizon thickness; missing/non-positive factors fall back to 1.0 so
-    legacy frames without weighting columns remain unweighted.
+    legacy frames without weighting columns remain unweighted. The
+    connector's SQL summary arrives as a single row, which this path
+    preserves as-is.
     """
     property_cols = [
         col for col in (

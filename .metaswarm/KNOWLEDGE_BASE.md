@@ -219,6 +219,9 @@ The following were scoped out of Phase 2 and must NOT be implemented until Phase
   `usda_ssurgo` normalizer computes weighted averages (map-unit acres ×
   component percent × horizon thickness, with per-factor 1.0 fallbacks)
   into one USA snapshot stamped with the `fetched_at` year (or current UTC
-  year if absent); empty/all-null input returns an empty frame. The
-  connector orders by `chkey` and paginates keyset-style, reporting an
-  error if pagination is truncated.
+  year if absent); empty/all-null input returns an empty frame. Because
+  the live SDA query matches ~3.9M eligible horizons, the connector now
+  computes the same weighted means in SQL and stores one summary row
+  (with `eligible_horizons`), rather than paginating millions of rows;
+  the normalizer still accepts weighted horizon frames for tests/legacy
+  data.
