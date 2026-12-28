@@ -586,14 +586,6 @@ def _ssurgo_frame() -> pd.DataFrame:
     })
 
 
-def _ssurgo_row(chkey: int) -> list[object]:
-    """Return an SDA Table row matching the connector select order."""
-    return [
-        "US001", 1, 1, 60.0, 100.0, chkey, "Ap", 0, 10,
-        2.0, 6.0, 0.05, 10.0,
-    ]
-
-
 class TestSsurgoMapping:
     """SSURGO soil-property mapping and chain output."""
 
@@ -743,7 +735,7 @@ class TestSsurgoMapping:
                 "usda_ssurgo_phosphorus_soc"
             )
 
-    def test_connector_stamps_fetched_at_and_orders_query(
+    def test_connector_fetches_weighted_summary(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         calls: list[str] = []
@@ -753,7 +745,13 @@ class TestSsurgoMapping:
                 pass
 
             def json(self) -> dict[str, object]:
-                return {"Table": [_ssurgo_row(1)]}
+                return {"Table": [[
+                    "3915966",
+                    "4.37143268242826",
+                    "6.57810134679551",
+                    "62.0095075498065",
+                    "51.2371089525357",
+                ]]}
 
         def fake_post(
             url: str,
@@ -775,94 +773,36 @@ class TestSsurgoMapping:
         )
         result = fetch_ssurgo(config)
         assert result.status == "success"
+        assert result.records_fetched == 1
+        assert len(calls) == 1
         query = urllib.parse.parse_qs(calls[0])["query"][0]
-        assert "ORDER BY c.chkey" in query
-        assert "c.pbray1_r IS NOT NULL" in query
+        assert "COUNT(*) AS eligible_horizons" in query
+        assert "mu.muacres > 0" in query
+        assert "comp.comppct_r > 0" in query
+        assert "c.hzdepb_r - c.hzdept_r) > 0" in query
+        assert "c.om_r IS NOT NULL" in query
         assert "c.ph1to1h2o_r IS NOT NULL" in query
+        assert "c.ptotal_r IS NOT NULL" in query
+        assert "c.pbray1_r IS NOT NULL" in query
+        assert "ORDER BY" not in query
         raw = read_raw("usda_ssurgo_phosphorus_soc", config.raw_dir)
         assert raw is not None
         assert raw["fetched_at"].notna().all()
-        assert raw["component_pct"].tolist() == [60.0]
-        assert raw["mapunit_acres"].tolist() == [100.0]
+        assert raw["eligible_horizons"].tolist() == ["3915966"]
         assert raw["source_id"].tolist() == ["usda_ssurgo_phosphorus_soc"]
-
-    def test_connector_paginates_with_keyset(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        calls: list[str] = []
-
-        class _FakeResponse:
-            def __init__(self, table: list[list[object]]) -> None:
-                self._table = table
-
-            def raise_for_status(self) -> None:
-                pass
-
-            def json(self) -> dict[str, object]:
-                return {"Table": self._table}
-
-        pages = [
-            [_ssurgo_row(1), _ssurgo_row(2)],
-            [_ssurgo_row(3)],
-        ]
-
-        def fake_post(
-            url: str,
-            data: str | None = None,
-            headers: dict[str, str] | None = None,
-            timeout: object = None,
-        ) -> _FakeResponse:
-            calls.append(data or "")
-            return _FakeResponse(pages[len(calls) - 1])
-
-        monkeypatch.setattr(
-            "data_pipeline.connectors.ssurgo.requests.post", fake_post
+        normalized = normalize_source(
+            raw, "usda_ssurgo_phosphorus_soc"
         )
-        monkeypatch.setattr("data_pipeline.connectors.ssurgo.PAGE_SIZE", 2)
-        config = PipelineConfig(
-            raw_dir=tmp_path / "raw",
-            aligned_dir=tmp_path / "aligned",
-            cache_dir=tmp_path / "cache",
-            metadata_db=tmp_path / "metadata.db",
-        )
-        result = fetch_ssurgo(config)
-        assert result.status == "success"
-        assert result.records_fetched == 3
-        assert len(calls) == 2
-        second_query = urllib.parse.parse_qs(calls[1])["query"][0]
-        assert "c.chkey > 2" in second_query
-        raw = read_raw("usda_ssurgo_phosphorus_soc", config.raw_dir)
-        assert raw is not None
-        assert raw["chkey"].tolist() == [1, 2, 3]
+        assert len(normalized) == 1
+        row = normalized.iloc[0]
+        assert row["country_code"] == "USA"
+        assert row["source_variable"] == "soil_properties"
+        assert row["organic_matter_pct"] == pytest.approx(4.37143268242826)
+        assert row["ph_water"] == pytest.approx(6.57810134679551)
+        assert row["total_phosphorus"] == pytest.approx(62.0095075498065)
+        assert row["bray1_phosphorus"] == pytest.approx(51.2371089525357)
 
-    def test_connector_truncation_returns_error(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        class _FakeResponse:
-            def raise_for_status(self) -> None:
-                pass
-
-            def json(self) -> dict[str, object]:
-                return {"Table": [_ssurgo_row(1)]}
-
-        monkeypatch.setattr(
-            "data_pipeline.connectors.ssurgo.requests.post",
-            lambda *args, **kwargs: _FakeResponse(),
-        )
-        monkeypatch.setattr("data_pipeline.connectors.ssurgo.PAGE_SIZE", 1)
-        monkeypatch.setattr("data_pipeline.connectors.ssurgo.MAX_PAGES", 1)
-        config = PipelineConfig(
-            raw_dir=tmp_path / "raw",
-            aligned_dir=tmp_path / "aligned",
-            cache_dir=tmp_path / "cache",
-            metadata_db=tmp_path / "metadata.db",
-        )
-        result = fetch_ssurgo(config)
-        assert result.status == "error"
-        assert "truncated" in (result.error_message or "")
-        assert read_raw("usda_ssurgo_phosphorus_soc", config.raw_dir) is None
-
-    def test_connector_empty_and_http_error(
+    def test_connector_empty_and_all_null_rows_skipped(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         class _FakeResponse:
@@ -881,13 +821,45 @@ class TestSsurgoMapping:
             cache_dir=tmp_path / "cache",
             metadata_db=tmp_path / "metadata.db",
         )
+        for payload in (
+            {"Table": []},
+            {"Table": [["0", None, None, None, None]]},
+        ):
+            monkeypatch.setattr(
+                "data_pipeline.connectors.ssurgo.requests.post",
+                lambda *args, _payload=payload, **kwargs: _FakeResponse(_payload),
+            )
+            result = fetch_ssurgo(config)
+            assert result.status == "skipped"
+            assert read_raw(
+                "usda_ssurgo_phosphorus_soc", config.raw_dir
+            ) is None
+
+    def test_connector_http_and_malformed_errors(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class _FakeResponse:
+            def raise_for_status(self) -> None:
+                pass
+
+            def json(self) -> dict[str, object]:
+                return {"Table": [["1", "2"]]}
+
+        config = PipelineConfig(
+            raw_dir=tmp_path / "raw",
+            aligned_dir=tmp_path / "aligned",
+            cache_dir=tmp_path / "cache",
+            metadata_db=tmp_path / "metadata.db",
+        )
         monkeypatch.setattr(
             "data_pipeline.connectors.ssurgo.requests.post",
-            lambda *args, **kwargs: _FakeResponse({"Table": []}),
+            lambda *args, **kwargs: _FakeResponse(),
         )
-        empty = fetch_ssurgo(config)
-        assert empty.status == "skipped"
-        assert read_raw("usda_ssurgo_phosphorus_soc", config.raw_dir) is None
+        malformed = fetch_ssurgo(config)
+        assert malformed.status == "error"
+        assert read_raw(
+            "usda_ssurgo_phosphorus_soc", config.raw_dir
+        ) is None
 
         def failed_post(*args: object, **kwargs: object) -> object:
             raise requests.ConnectionError("sda down")
