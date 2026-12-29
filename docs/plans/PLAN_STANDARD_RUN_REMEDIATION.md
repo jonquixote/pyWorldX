@@ -109,7 +109,7 @@ Implement every fix recommended by the independent review of the pyWorldX flat-s
 | Gate | Workstream | Priority | Depends on | Status |
 |---|---|---|---|---|
 | G0 | Approval, branch base decision, baseline capture | — | owner approval | DONE — approved 2026-12-28; branch `fix/standard-run-remediation` from `0857cb4`; baseline captured (see §2) |
-| G1 | WS1 — provider/capability selection + neutral registrar | High | G0 | Not started |
+| G1 | WS1 — provider/capability selection + neutral registrar | High | G0 | DONE — commit `b00e8e5`; capability detection via `declares_writes`, registrar explicit provider flag, six-sector+registrar equality and partial-provider tests pass; stale pre-WS1 snapshot test temporarily xfailed pending WS6 |
 | G2 | WS2 — canonicalize agriculture equations or scope honestly | High/Medium | G1 | Not started |
 | G3 | WS3 — pollution physics + PPTD/Nebel correction | High | G1; numeric sign-off after G2 | Not started |
 | G4 | WS4 — split and rebuild validation | High | G2, G3 (API design may start earlier) | Not started |
@@ -385,7 +385,7 @@ Run extra ideas only in addition to the baseline gates, with a timebox and rever
 | ID | Decision | Status / rationale | Commit/evidence |
 |---|---|---|---|
 | D0 | Base branch: `0857cb4` vs `dbca452` | APPROVED — branch `fix/standard-run-remediation` from current `0857cb4`; preserve existing data-pipeline delta, no reset/checkout/rewrite | `fix/standard-run-remediation` |
-| D1 | Provider/capability mechanism for WS1 | Recommended: capability detection via Engine/RunContext | — |
+| D1 | Provider/capability mechanism for WS1 | APPROVED — explicit `RunContext.capabilities` derived by Engine from `declares_writes()`; registrar takes explicit `has_supply_provider`; no mode switches on raw keys; minimal test doubles tolerate fallback | `b00e8e5` |
 | D2 | Agriculture canonicalization scope | Recommended: canonicalize direct branch; label CD extension/remaining gaps | — |
 | D3 | Pollution fix and DELAY3 initialization | Recommended: `ppapr=dl3`, canonical PPGAO, steady-state init | — |
 | D4 | Structural vs empirical validation data/API | Recommended: split; no unlicensed data; explicit missing statuses | — |
@@ -411,7 +411,7 @@ Run extra ideas only in addition to the baseline gates, with a timebox and rever
 ## 14. Definition of done (final checklist)
 
 - [x] Owner approved implementation and base branch (D0); plan copied to repo (`docs/plans/PLAN_STANDARD_RUN_REMEDIATION.md`).
-- [ ] WS1/G1: capability/provider selection + neutral registrar; six-sector+registrar and partial-sector tests pass.
+- [x] WS1/G1: capability/provider selection + neutral registrar; six-sector+registrar and partial-sector tests pass (`b00e8e5`).
 - [ ] WS2/G2: canonical `LYMC`, `MLYMC`, `MPAI`, `MPLD`, `FALM`, `DCPH` implemented/tested (or exceptions explicitly scoped and labeled).
 - [ ] WS3/G3: `DELAY3` unity gain, canonical agricultural generation, default `PPTD=20`, Nebel `PPTD=116.38`, sim-based tests pass; stale names fixed.
 - [ ] WS4/G4: structural vs empirical validation separated, preset-aware, weighted/missing-status correct, no tracked report writes; data gaps disclosed.
