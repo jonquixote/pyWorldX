@@ -11,7 +11,6 @@ def _stocks() -> dict:
         "IC": Quantity(2.1e11, "capital_units"),
         "SC": Quantity(1.44e11, "capital_units"),
         "LUFD": Quantity(1.0, "dimensionless"),
-        "IOPCD": Quantity(40.3, "industrial_output_units"),
     }
 
 

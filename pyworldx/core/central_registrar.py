@@ -104,11 +104,24 @@ class CentralRegistrar:
         self,
         shared: dict[str, Quantity],
         policy_targets: Collection[str] = (),
+        has_supply_provider: bool | None = None,
     ) -> SupplyResolution:
         """Read demands from shared state, enforce ceiling, write multipliers.
 
         Supply is computed from energy sector outputs (EJ/yr):
           fossil_output + sustainable_output + technology_output
+
+        ``has_supply_provider`` distinguishes "no energy supply provider is
+        installed" from "a provider is installed but currently produces
+        zero".  The Engine passes this explicitly from sector capability
+        detection.  When omitted, a provider is inferred from the presence
+        of any energy supply output key (backward-compatible for direct
+        unit-test calls).
+
+        With no supply provider installed, the registrar writes a neutral
+        ``energy_supply_factor = 1.0`` and never treats the run as
+        supply-constrained or ceiling-breached.  With a provider installed,
+        zero output is a genuine shortage (factor 0, ceiling breached).
 
         Reads from shared_state:
           - fossil_output, sustainable_output, technology_output (supply)
@@ -121,6 +134,7 @@ class CentralRegistrar:
         Writes to shared_state:
           - supply_multiplier_{sector_name}: float — physical allocation
             multiplied by the active policy factor (if any)
+          - energy_supply_factor: float — neutral 1.0 without a provider
           - total_energy_supply_ej: float (EJ/yr)
           - total_energy_demand_ej: float (EJ/yr)
 
@@ -138,13 +152,20 @@ class CentralRegistrar:
                 multipliers={},
             )
 
+        if has_supply_provider is None:
+            has_supply_provider = any(
+                key in shared for key in _ENERGY_SUPPLY_KEYS
+            )
+
         # ── 1. Compute total energy supply from sector outputs ───────
-        # Sum energy sector outputs and convert to EJ/yr.
+        # Sum energy sector outputs and convert to EJ/yr.  Without an
+        # installed provider there is no modeled supply to constrain against.
         total_supply_abstract = 0.0
-        for supply_key in _ENERGY_SUPPLY_KEYS:
-            val = shared.get(supply_key)
-            if val is not None:
-                total_supply_abstract += max(val.magnitude, 0.0)
+        if has_supply_provider:
+            for supply_key in _ENERGY_SUPPLY_KEYS:
+                val = shared.get(supply_key)
+                if val is not None:
+                    total_supply_abstract += max(val.magnitude, 0.0)
 
         total_supply_ej = total_supply_abstract * _EJ_SCALE
         total_supply = total_supply_ej * self.energy_ceiling
@@ -179,6 +200,10 @@ class CentralRegistrar:
             shared["total_energy_demand_ej"] = Quantity(
                 0.0, "EJ_per_yr"
             )
+            if not has_supply_provider:
+                shared["energy_supply_factor"] = Quantity(
+                    1.0, "dimensionless"
+                )
             return SupplyResolution(
                 total_demand=0.0,
                 total_supply=total_supply,
@@ -190,6 +215,26 @@ class CentralRegistrar:
         shared["total_energy_demand_ej"] = Quantity(
             total_demand, "EJ_per_yr"
         )
+
+        # No supply provider: energy supply is unmodeled, so the gate is
+        # neutral and demands are not rationed by the ceiling.
+        if not has_supply_provider:
+            shared["energy_supply_factor"] = Quantity(
+                1.0, "dimensionless"
+            )
+            multipliers = {d.sector_name: 1.0 for d in demands}
+            for d in demands:
+                key = f"supply_multiplier_{d.sector_name}"
+                factor = self._policy_factor(
+                    shared, key, policy_targets
+                )
+                shared[key] = Quantity(factor, "dimensionless")
+            return SupplyResolution(
+                total_demand=total_demand,
+                total_supply=total_supply,
+                ceiling_breached=False,
+                multipliers=multipliers,
+            )
 
         # Global energy supply factor: ratio of available supply to total demand (capped at 1.0)
         esf = min(total_supply / max(total_demand, 1e-15), 1.0)

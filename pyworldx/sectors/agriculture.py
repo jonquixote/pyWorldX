@@ -1,14 +1,17 @@
-"""World3-03 Agriculture sector with Cobb-Douglas yield function.
+"""World3-03 Agriculture sector with optional Cobb-Douglas yield function.
 
 Calibrated to wrld3-03.mdl (Vensim, September 29 2005).
-Phase 2 upgrade: Cobb-Douglas land yield multiplier (Q71, Q84).
+Phase 2 upgrade: Cobb-Douglas land yield multiplier (Q71, Q84), gated on
+installed energy-supply or phosphorus-provider sectors.
 
 Stocks: AL (arable land), LFERT (land fertility)
 Flows:  land development, land erosion, land urbanization
         land fertility degradation, land fertility regeneration
 
   food = AL * LY * LFH * (1 - PL)
-  LY   = LFERT * LYMC_CD * LYMAP
+  LY   = LFERT * LYMC(AIPH) * LYMAP           (World3-03, default)
+  LY   = LFERT * LYMC_CD * LYMAP              (only when an energy or
+                                               phosphorus provider is installed)
   LYMC_CD = A_ag · E^0.60 · M^0.20 · P^0.20   (Cobb-Douglas, Q71)
   AIPH = IO * FIOAA / AL
 
@@ -30,7 +33,12 @@ from __future__ import annotations
 
 from pyworldx.core.metadata import EquationSource, ValidationStatus, WORLD7Alignment
 from pyworldx.core.quantities import Quantity
-from pyworldx.sectors.base import RunContext
+from pyworldx.sectors.base import (
+    CAPABILITY_ENERGY_SUPPLY,
+    CAPABILITY_PHOSPHORUS,
+    RunContext,
+    ctx_has_capability,
+)
 from pyworldx.sectors.table_functions import table_lookup
 
 # ── W3-03 canonical tables ────────────────────────────────────────────
@@ -117,11 +125,16 @@ _AIPH_BASELINE = 3.547     # 1900 equilibrium AIPH
 
 
 class AgricultureSector:
-    """World3-03 Agriculture sector with Cobb-Douglas yield (Q71).
+    """World3-03 Agriculture sector with optional Cobb-Douglas yield (Q71).
 
-    Land yield multiplier: LYMC_CD = A_ag · E^0.60 · M^0.20 · P^0.20
-      E = energy supply factor, M = capital input (from LYMC table),
-      P = phosphorus availability
+    Default yield multiplier is LYMC(AIPH). The Cobb-Douglas extension
+    LYMC_CD = A_ag · E^0.60 · M^0.20 · P^0.20 is used only when the run
+    context has an energy_supply or phosphorus capability (installed
+    provider sectors); an individually absent provider factor defaults to
+    neutral 1.0. Mode never depends on raw shared-state key presence.
+
+    E = energy supply factor, M = capital input (from LYMC table),
+    P = phosphorus availability.
 
     Stocks: AL (arable land), LFERT (land fertility)
     Reads:  industrial_output, POP, pollution_index, food_per_capita,
@@ -223,36 +236,47 @@ class AgricultureSector:
         io_ratio = io / _IO70
         lymap = table_lookup(io_ratio, _LYMAP1_X, _LYMAP1_Y)
 
-        # ── Cobb-Douglas land yield multiplier (Q71, Q84) ─────────────
-        # LYMC_CD = A_ag · E^0.60 · M^0.20 · P^0.20
-        #   A_ag  = LYMC at 1900 baseline AIPH
-        #   M     = LYMC(AIPH) / LYMC(AIPH_baseline)  (material/capital)
-        #   E     = energy supply factor (normalized, 1.0 at baseline)
-        #   P     = phosphorus availability (0-1)
+        # ── Land yield multiplier selection ───────────────────────────
+        # World3-03 uses LYMC(AIPH) directly. The Cobb-Douglas form
+        # (Q71, Q84) applies only when an energy-supply or phosphorus
+        # provider sector is installed; absent provider inputs default to
+        # neutral 1.0. Raw shared keys never switch the mode.
+        has_energy_provider = ctx_has_capability(ctx, CAPABILITY_ENERGY_SUPPLY)
+        has_phosphorus_provider = ctx_has_capability(
+            ctx, CAPABILITY_PHOSPHORUS
+        )
         lymc_baseline = table_lookup(_AIPH_BASELINE, _LYMC_X, _LYMC_Y)
         m_norm = max(lymc_base / lymc_baseline, 1e-6)
 
-        # Energy input factor from CentralRegistrar or energy sector
-        e_factor = inputs.get(
-            "energy_supply_factor",
-            Quantity(1.0, "dimensionless"),
-        ).magnitude
-        e_factor = max(e_factor, 1e-6)
-
-        # Phosphorus effect on yield (Cobb-Douglas input, not end-of-pipe)
-        p_avail = inputs.get(
-            "phosphorus_availability",
-            Quantity(1.0, "dimensionless"),
-        ).magnitude
-        p_avail = max(p_avail, 1e-6)
-
-        # Cobb-Douglas LYMC computation
-        lymc_cd = (
-            lymc_baseline
-            * e_factor ** _CD_AG_ENERGY_EXP
-            * m_norm ** _CD_AG_MATERIAL_EXP
-            * p_avail ** _CD_AG_PHOSPHORUS_EXP
-        )
+        if not (has_energy_provider or has_phosphorus_provider):
+            lymc = lymc_base
+        else:
+            if has_energy_provider:
+                e_factor = max(
+                    inputs.get(
+                        "energy_supply_factor",
+                        Quantity(1.0, "dimensionless"),
+                    ).magnitude,
+                    1e-6,
+                )
+            else:
+                e_factor = 1.0
+            if has_phosphorus_provider:
+                p_avail = max(
+                    inputs.get(
+                        "phosphorus_availability",
+                        Quantity(1.0, "dimensionless"),
+                    ).magnitude,
+                    1e-6,
+                )
+            else:
+                p_avail = 1.0
+            lymc = (
+                lymc_baseline
+                * e_factor ** _CD_AG_ENERGY_EXP
+                * m_norm ** _CD_AG_MATERIAL_EXP
+                * p_avail ** _CD_AG_PHOSPHORUS_EXP
+            )
 
         # Heat shock from climate (temperature anomaly)
         heat_shock = inputs.get(
@@ -278,10 +302,10 @@ class AgricultureSector:
             "agriculture_tech_mult", Quantity(1.0, "dimensionless")
         ).magnitude
 
-        # Land yield = fertility * Cobb-Douglas_LYMC * pollution
+        # Land yield = fertility * LYMC * pollution
         #            * heat * ecosystem * soil_resilience * technology
         land_yield = (
-            lfert * lymc_cd * lymap * heat_shock * esp_mult * soc_resilience * ag_tech_mult
+            lfert * lymc * lymap * heat_shock * esp_mult * soc_resilience * ag_tech_mult
         )
 
         # ── Food production ───────────────────────────────────────────
@@ -371,9 +395,9 @@ class AgricultureSector:
             "world7_alignment": WORLD7Alignment.APPROXIMATE,
             "approximations": [
                 "Land fertility degradation simplified from full LFDR chain",
-                "Cobb-Douglas LYMC = A·E^0.60·M^0.20·P^0.20 (Q71)",
+                "Cobb-Douglas LYMC = A·E^0.60·M^0.20·P^0.20 (Q71) used only when an energy-supply or phosphorus provider is installed",
                 "M normalized from existing LYMC table",
-                "Energy supply factor defaults to 1.0 when not connected",
+                "Absent energy/phosphorus provider factor defaults to neutral 1.0",
             ],
             "free_parameters": [
                 "initial_arable_land",

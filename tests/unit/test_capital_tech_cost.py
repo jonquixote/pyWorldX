@@ -49,18 +49,14 @@ def test_zero_tech_cost_fraction_unchanged() -> None:
 
 def test_nonzero_tech_cost_reduces_io_for_capital() -> None:
     """A 10% tech_cost_fraction reduces capital available for allocation."""
-    # In a low-income economy (low IOPC_desired), fioai can be positive,
-    # allowing investment. We use low IOPCD to force that.
+    # FIOAC is fixed at FIOAC1=0.43, leaving room for industrial investment.
     s = CapitalSector()
     ctx = _ctx()
     stocks = s.init_stocks(ctx)
-    # IOPCD (expected income) is very low, so iopc_ratio is high,
-    # which maps to high consumption but leaves room for investment
-    low_income_stocks = {**stocks, "IOPCD": Quantity(5.0, "industrial_output_units")}
     inputs = _base_inputs()
 
-    out_zero = s.compute(0.0, low_income_stocks, {**inputs, "tech_cost_fraction": Quantity(0.0, "dimensionless")}, ctx)
-    out_ten = s.compute(0.0, low_income_stocks, {**inputs, "tech_cost_fraction": Quantity(0.10, "dimensionless")}, ctx)
+    out_zero = s.compute(0.0, stocks, {**inputs, "tech_cost_fraction": Quantity(0.0, "dimensionless")}, ctx)
+    out_ten = s.compute(0.0, stocks, {**inputs, "tech_cost_fraction": Quantity(0.10, "dimensionless")}, ctx)
 
     # With tech_cost_fraction=0.10, more IO is devoted to R&D,
     # leaving less for capital. So d_IC should be lower (less positive or more negative).
@@ -72,13 +68,11 @@ def test_tech_cost_fraction_monotone() -> None:
     s = CapitalSector()
     ctx = _ctx()
     stocks = s.init_stocks(ctx)
-    # Use low IOPCD to allow industry investment
-    low_income_stocks = {**stocks, "IOPCD": Quantity(5.0, "industrial_output_units")}
     inputs = _base_inputs()
 
     fracs = [0.0, 0.05, 0.10, 0.20]
     dic_values = []
     for f in fracs:
-        out = s.compute(0.0, low_income_stocks, {**inputs, "tech_cost_fraction": Quantity(f, "dimensionless")}, ctx)
+        out = s.compute(0.0, stocks, {**inputs, "tech_cost_fraction": Quantity(f, "dimensionless")}, ctx)
         dic_values.append(out["d_IC"].magnitude)
     assert dic_values == sorted(dic_values, reverse=True), "d_IC must decrease as tech_cost_fraction increases"
