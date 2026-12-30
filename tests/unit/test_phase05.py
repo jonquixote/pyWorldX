@@ -9,9 +9,8 @@ from __future__ import annotations
 
 import pytest
 
-from pyworldx.sectors.capital import CapitalSector, depreciation_multiplier
 from pyworldx.core.quantities import Quantity
-
+from pyworldx.sectors.capital import CapitalSector, depreciation_multiplier
 
 # ── Task 1: Nonlinear Depreciation Tests ──────────────────────────────
 
@@ -124,12 +123,37 @@ class TestPPTDRecalibration:
         sector = PollutionSector()
         assert sector.pptd == pytest.approx(111.8)
 
-    def test_3rd_order_delay_correct(self) -> None:
-        """3-stage cascade uses stage_delay = pptd / 3.0."""
+    def test_3rd_order_delay_unity_gain_in_simulation(self) -> None:
+        """Simulating a constant PPGR converges to PPAPR == PPGR."""
         from pyworldx.sectors.pollution import PollutionSector
-        PollutionSector()
-        expected_stage_delay = 111.8 / 3.0
-        assert expected_stage_delay == pytest.approx(37.2667, rel=1e-3)
+
+        def simulate(pptd: float) -> float:
+            sector = PollutionSector()
+            sector.pptd = pptd
+            sector.initial_pollution_generation = 0.0
+            sector.initial_ppol = 0.0
+            ctx = type("FakeCtx", (), {"shared_state": {}, "dt": 1.0})()
+            stocks = sector.init_stocks(ctx)  # type: ignore[arg-type]
+            generation = 1.0e6
+            inputs = {
+                "nrur": Quantity(
+                    generation / (0.02 * 0.1 * 10.0), "resource_units"
+                ),
+                "aiph": Quantity(0.0, "agricultural_inputs_per_hectare"),
+                "AL": Quantity(0.0, "hectares"),
+            }
+            dt = 0.25
+            for _ in range(int(800.0 / dt)):
+                out = sector.compute(0.0, stocks, inputs, ctx)  # type: ignore[arg-type]
+                for key in ("PPOL", "PPDL1", "PPDL2", "PPDL3"):
+                    stocks[key] = Quantity(
+                        stocks[key].magnitude
+                        + dt * out[f"d_{key}"].magnitude,
+                        stocks[key].unit,
+                    )
+            return stocks["PPDL3"].magnitude
+
+        assert simulate(20.0) == pytest.approx(1.0e6, rel=1e-3)
 
     def test_bounds_accommodate_default(self) -> None:
         """Parameter bounds must contain the new default comfortably."""
@@ -145,10 +169,34 @@ class TestPPTDRecalibration:
         assert lo + margin < 111.8 < hi - margin
 
     def test_pollution_slower_response(self) -> None:
-        """Higher PPTD = slower transmission delay."""
+        """Simulated response with larger PPTD rises more slowly."""
         from pyworldx.sectors.pollution import PollutionSector
-        sector_slow = PollutionSector()
-        sector_slow.pptd = 111.8
-        sector_fast = PollutionSector()
-        sector_fast.pptd = 20.0
-        assert sector_slow.pptd > sector_fast.pptd
+
+        def response_at(pptd: float, years: float) -> float:
+            sector = PollutionSector()
+            sector.pptd = pptd
+            sector.initial_pollution_generation = 0.0
+            sector.initial_ppol = 0.0
+            ctx = type("FakeCtx", (), {"shared_state": {}, "dt": 1.0})()
+            stocks = sector.init_stocks(ctx)  # type: ignore[arg-type]
+            generation = 1.0e6
+            inputs = {
+                "nrur": Quantity(
+                    generation / (0.02 * 0.1 * 10.0), "resource_units"
+                ),
+                "aiph": Quantity(0.0, "agricultural_inputs_per_hectare"),
+                "AL": Quantity(0.0, "hectares"),
+            }
+            dt = 0.25
+            for _ in range(int(years / dt)):
+                out = sector.compute(0.0, stocks, inputs, ctx)  # type: ignore[arg-type]
+                for key in ("PPOL", "PPDL1", "PPDL2", "PPDL3"):
+                    stocks[key] = Quantity(
+                        stocks[key].magnitude
+                        + dt * out[f"d_{key}"].magnitude,
+                        stocks[key].unit,
+                    )
+            return stocks["PPDL3"].magnitude
+
+        assert response_at(116.38, 20.0) < response_at(20.0, 20.0)
+        assert response_at(20.0, 100.0) > response_at(116.38, 100.0)

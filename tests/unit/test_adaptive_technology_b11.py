@@ -1,12 +1,11 @@
 """Task B11: adaptive_technology multipliers must be consumed by resources/pollution/agriculture."""
 from __future__ import annotations
 
-from pyworldx.sectors.resources import ResourcesSector
-from pyworldx.sectors.pollution import PollutionSector
-from pyworldx.sectors.agriculture import AgricultureSector
 from pyworldx.core.quantities import Quantity
-from tests._phase2_helpers import make_ctx, base_shared
-
+from pyworldx.sectors.agriculture import AgricultureSector
+from pyworldx.sectors.pollution import PollutionSector
+from pyworldx.sectors.resources import ResourcesSector
+from tests._phase2_helpers import base_shared, make_ctx
 
 # ── Resources wiring ────────────────────────────────────────────────────
 
@@ -54,9 +53,13 @@ def test_higher_pollution_tech_mult_reduces_generation() -> None:
 
     s_baseline = base_shared()
     s_baseline["pollution_tech_mult"] = Quantity(1.0, "dimensionless")
+    s_baseline["nrur"] = Quantity(1.0e8, "resource_units")
+    s_baseline["aiph"] = Quantity(50.0, "agricultural_inputs_per_hectare")
 
     s_tech = base_shared()
     s_tech["pollution_tech_mult"] = Quantity(1.5, "dimensionless")
+    s_tech["nrur"] = Quantity(1.0e8, "resource_units")
+    s_tech["aiph"] = Quantity(50.0, "agricultural_inputs_per_hectare")
 
     r_base = PollutionSector().compute(t=0.0, stocks=stocks, inputs=s_baseline, ctx=ctx)
     r_tech = PollutionSector().compute(t=0.0, stocks=stocks, inputs=s_tech, ctx=ctx)
