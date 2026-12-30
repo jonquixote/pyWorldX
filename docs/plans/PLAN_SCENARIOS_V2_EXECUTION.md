@@ -65,7 +65,8 @@ probe evidence:
    touched file). Narrow supersession of the no-stocks invariant:
    parameter applier stays blocked from stocks; stock applier acts
    only on `target_kind="stock"` events; unknown stock name fails
-   loudly (unlike `apply_parameter_overrides`' silent skip).
+   loudly (matching the later WS5 strict behavior of
+   `apply_parameter_overrides`, which raises on unresolved keys).
 3. **Once-only semantics:** `PolicyEvent` has no `id` and is unhashable
    (non-frozen dataclass) — track by **index** in the engine hook,
    owned per `run()` (not runner closure state: existing tests pass
@@ -317,8 +318,9 @@ so with seeded defaults the policy path works unchanged there.
 **Namespace boundaries (do not conflate):** calibration/preset values
 (in `presets.py` and `Scenario.parameter_overrides` delivered via the
 `sector_factory` callable), constructor attrs mutated in place by
-`apply_parameter_overrides` (currently `setattr` silently skips unknown
-sector/attr, pinned by coverage tests), and shared auxiliaries written
+`apply_parameter_overrides` (strict by default: unknown sector/attribute
+raises `OverrideApplicationError`; optional `strict=False` returns a
+structured `OverrideReport`), and shared auxiliaries written
 by sectors/registrar/policy events are three separate namespaces.
 `supply_multiplier_*` belong to the third: no sector constructor has
 such an attribute; never route them through `apply_parameter_overrides`.
