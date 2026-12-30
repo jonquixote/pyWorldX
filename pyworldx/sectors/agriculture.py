@@ -1,32 +1,48 @@
 """World3-03 Agriculture sector with optional Cobb-Douglas yield function.
 
-Calibrated to wrld3-03.mdl (Vensim, September 29 2005).
-Phase 2 upgrade: Cobb-Douglas land yield multiplier (Q71, Q84), gated on
-installed energy-supply or phosphorus-provider sectors.
+Direct-mode tables and equations are reconstructed from wrld3-03.mdl /
+PyWorld3 (``functions_table_world3.json``). Phase 2 adds an optional
+Cobb-Douglas land-yield extension (Q71, Q84), gated on installed
+energy-supply or phosphorus-provider sectors; it is not part of the
+World3-03 standard run.
 
-Stocks: AL (arable land), LFERT (land fertility)
+Stocks: AL (arable land), LFERT (land fertility),
+        PAL (undeveloped potentially arable land),
+        PFR (perceived food ratio), CAI (smoothed agricultural inputs,
+        implementing canonical ``AI``)
 Flows:  land development, land erosion, land urbanization
         land fertility degradation, land fertility regeneration
+        PAL depletion, perceived-food-ratio adjustment
 
   food = AL * LY * LFH * (1 - PL)
-  LY   = LFERT * LYMC(AIPH) * LYMAP           (World3-03, default)
+  LY   = LFERT * LYMC(AIPH) * LYMAP           (World3-03 direct mode)
   LY   = LFERT * LYMC_CD * LYMAP              (only when an energy or
                                                phosphorus provider is installed)
-  LYMC_CD = A_ag · E^0.60 · M^0.20 · P^0.20   (Cobb-Douglas, Q71)
-  AIPH = IO * FIOAA / AL
+  LYMC_CD = A_ag * E^0.60 * M^0.20 * P^0.20   (Cobb-Douglas extension, Q71)
+  AIPH = AI * (1 - FALM) / AL
+  FALM = FALM_table(PFR)
+  d_PFR = (FPC / SFPC - PFR) / FSPD
+  DCPH = DCPH_table(PAL / PALT)
+  MPLD = LY / (DCPH * SD)
+  MPAI = ALAI * LY * MLYMC(AIPH) / LYMC
+  MPAI/MPLD feed FIALD(MPLD / MPAI); MPLD uses the effective yield LY
+  (including LYMAP and, when active, extension multipliers).
 
-  where:
-    E = energy supply factor (from CentralRegistrar or fossil output)
-    M = material/capital input, normalized LYMC(AIPH) / LYMC(AIPH_baseline)
-    P = phosphorus availability (from PhosphorusSector)
-    A_ag = LYMC baseline at 1900 conditions
+Mode selection depends on RunContext capabilities (installed provider
+sectors), never on raw shared-state key presence.
 
-Key W3-03 corrections:
-  - LYMC expanded to full 26-point table (used for M normalization)
-  - FIOAA corrected (reaches 0 at FPC/SFPC=2.0)
-  - Food equation includes LFH=0.7 and PL=0.1
-  - Land fertility as separate stock
-  - LYMAP replaces invented LYPM table
+Known direct-mode approximations (also listed in ``metadata()``):
+  - CAI stock stores canonical smoothed agricultural inputs (canonical AI),
+    initialized to the 1900 equilibrium estimate 3.325e9.
+  - Land fertility degradation/regeneration uses simplified pollution and
+    inherent-fertility terms rather than the full LFDR/LFRT chains.
+  - Urban-industrial land use uses a capped per-capita flow rather than the
+    canonical UIL stock / UILPC table.
+  - PYEAR table-pair switching, non-unit LYF, and non-standard FIOAA2/
+    IFPC2/LYMAP2/LLMY2/ALAI2 branches are not implemented (their standard-run
+    values are identical to the implemented branch).
+  - CD mode uses the canonical MLYMC table with LYMC_CD rather than an
+    analytic derivative of the Cobb-Douglas expression.
 """
 
 from __future__ import annotations
@@ -45,16 +61,27 @@ from pyworldx.sectors.table_functions import table_lookup
 
 # Land yield multiplier from capital: LYMC(AIPH)
 # MDL: LYMC#104  X = agricultural input per hectare ($/ha/yr)
-# Full 26-point table from wrld3-03.mdl
+# Full 26-point table from wrld3-03.mdl / functions_table_world3.json
 _LYMC_X = (
     0.0, 40.0, 80.0, 120.0, 160.0, 200.0, 240.0, 280.0, 320.0, 360.0,
     400.0, 440.0, 480.0, 520.0, 560.0, 600.0, 640.0, 680.0, 720.0, 760.0,
     800.0, 840.0, 880.0, 920.0, 960.0, 1000.0,
 )
 _LYMC_Y = (
-    1.0, 3.0, 4.5, 5.0, 5.3, 5.6, 5.9, 6.1, 6.35, 6.6,
+    1.0, 3.0, 3.8, 4.4, 4.9, 5.4, 5.7, 6.0, 6.3, 6.6,
     6.9, 7.2, 7.4, 7.6, 7.8, 8.0, 8.2, 8.4, 8.6, 8.8,
     9.0, 9.2, 9.4, 9.6, 9.8, 10.0,
+)
+
+# Marginal land yield multiplier from capital: MLYMC(AIPH)
+# MDL: MLYMC#105 X = agricultural input per hectare ($/ha/yr)
+_MLYMC_X = (
+    0.0, 40.0, 80.0, 120.0, 160.0, 200.0, 240.0, 280.0,
+    320.0, 360.0, 400.0, 440.0, 480.0, 520.0, 560.0, 600.0,
+)
+_MLYMC_Y = (
+    0.075, 0.03, 0.015, 0.011, 0.009, 0.008, 0.007, 0.006,
+    0.005, 0.005, 0.005, 0.005, 0.005, 0.005, 0.005, 0.005,
 )
 
 # Fraction of IO to agriculture: FIOAA1(FPC/IFPC)
@@ -79,12 +106,11 @@ _LLMY1_Y = (1.2, 1.0, 0.63, 0.36, 0.16, 0.055, 0.04, 0.025, 0.015, 0.01)
 
 # Fraction of inputs to land development: FIALD(MPLD/MPAI)
 # MDL: FIALDT  X = marginal productivity ratio (land/ag-input)
-# Canonical W3-03 values (Meadows spec / pyworld3)
 _FIALD_X = (0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0)
 _FIALD_Y = (0.0, 0.05, 0.15, 0.30, 0.50, 0.70, 0.85, 0.95, 1.0)
 
-# Development cost per hectare: DCPH(fraction of PAL developed)
-# MDL: DCPHT  X = 1 - AL/PAL  (difficulty rises as more land is developed)
+# Development cost per hectare: DCPH(PAL/PALT)
+# MDL: DCPHT  X = remaining potential arable fraction (PAL/PALT)
 _DCPH_X = (0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0)
 _DCPH_Y = (100000.0, 7400.0, 5200.0, 3500.0, 2400.0, 1500.0,
            750.0, 300.0, 150.0, 75.0, 50.0)
@@ -97,17 +123,21 @@ _FALM_Y = (0.0, 0.04, 0.07, 0.09, 0.10)
 # ── W3-03 constants ───────────────────────────────────────────────────
 
 _AL0 = 0.9e9         # initial arable land (hectares, 1900)
-_PAL = 3.2e9          # potentially arable land total
-_LFERT0 = 600.0       # initial land fertility (veg equiv kg/ha/yr)
-_LFH = 0.7            # land fraction harvested
-_PL = 0.1             # processing loss fraction
-_IO70 = 7.9e11        # industrial output in 1970 (reference)
-_SFPC = 230.0         # subsistence food per capita
-_ILF = 600.0          # inherent land fertility (for LLMY normalization)
-_ALLN = 6000.0        # average life of land (years, normal)
-_UILDT = 10.0         # urban-industrial land development time
-_UILPC = 0.005        # urban-industrial land per capita (ha)
-_ALAI = 2.0           # average lifetime of agricultural inputs (years)
+_PAL0 = 2.3e9        # initial undeveloped potentially arable land (PAL)
+_PALT = 3.2e9        # total potential arable land (PALT)
+_LFERT0 = 600.0      # initial land fertility (veg equiv kg/ha/yr)
+_LFH = 0.7           # land fraction harvested
+_PL = 0.1            # processing loss fraction
+_IO70 = 7.9e11       # industrial output in 1970 (reference)
+_SFPC = 230.0        # subsistence food per capita
+_ILF = 600.0         # inherent land fertility (for LLMY normalization)
+_ALLN = 6000.0       # average life of land (years, normal)
+_UILDT = 10.0        # urban-industrial land development time
+_UILPC = 0.005       # urban-industrial land per capita (ha)
+_ALAI = 2.0          # average lifetime of agricultural inputs (years)
+_SD = 0.07           # social discount / marginal-productivity denominator
+_FSPD = 2.0          # food shortage perception delay (years)
+_PFR0 = 1.0          # initial perceived food ratio
 
 # ── Cobb-Douglas LYMC parameters (Q71, Q84) ─────────────────────────
 #
@@ -117,7 +147,7 @@ _ALAI = 2.0           # average lifetime of agricultural inputs (years)
 #   P = phosphorus availability (0-1, from PhosphorusSector)
 #
 # At 1900: AIPH_baseline ≈ 3.547, LYMC_baseline ≈ 1.177
-# A_ag = LYMC_baseline = 1.177 so that at E=1, M=1, P=1 we get the original
+# A_ag = LYMC_baseline so that at E=1, M=1, P=1 we get the original
 _CD_AG_ENERGY_EXP = 0.60   # energy elasticity
 _CD_AG_MATERIAL_EXP = 0.20  # material/capital elasticity
 _CD_AG_PHOSPHORUS_EXP = 0.20  # phosphorus elasticity
@@ -127,7 +157,9 @@ _AIPH_BASELINE = 3.547     # 1900 equilibrium AIPH
 class AgricultureSector:
     """World3-03 Agriculture sector with optional Cobb-Douglas yield (Q71).
 
-    Default yield multiplier is LYMC(AIPH). The Cobb-Douglas extension
+    Default direct-mode equations are World3-03 reconstructed (LYMC/MLYMC
+    tables, PAL/PALT development cost, PFR-smoothed FALM, effective-yield
+    marginal productivities). The Cobb-Douglas extension
     LYMC_CD = A_ag · E^0.60 · M^0.20 · P^0.20 is used only when the run
     context has an energy_supply or phosphorus capability (installed
     provider sectors); an individually absent provider factor defaults to
@@ -136,12 +168,16 @@ class AgricultureSector:
     E = energy supply factor, M = capital input (from LYMC table),
     P = phosphorus availability.
 
-    Stocks: AL (arable land), LFERT (land fertility)
-    Reads:  industrial_output, POP, pollution_index, food_per_capita,
+    Stocks: AL (arable land), LFERT (land fertility),
+            PAL (undeveloped potentially arable land), PFR (perceived
+            food ratio), CAI (smoothed agricultural inputs / canonical AI)
+    Reads:  industrial_output, POP, pollution_index,
             phosphorus_availability, heat_shock_multiplier, esp_multiplier,
-            energy_supply_factor
-    Writes: AL, LFERT, food, food_per_capita, land_yield,
-            frac_io_to_agriculture, aiph, fiald, falm
+            energy_supply_factor, soc_resilience_multiplier,
+            agriculture_tech_mult, trade_food_loss
+    Writes: AL, LFERT, PAL, PFR, CAI, food, food_per_capita, land_yield,
+            frac_io_to_agriculture, aiph, fiald, falm, lymc, mlymc, mpai,
+            mpld, dcph, pfr
     """
 
     name = "agriculture"
@@ -150,18 +186,23 @@ class AgricultureSector:
 
     # Parameters
     initial_arable_land: float = _AL0
-    potential_arable_land: float = _PAL
+    initial_potential_arable_land: float = _PAL0
+    total_potential_arable_land: float = _PALT
     initial_land_fertility: float = _LFERT0
-    land_development_rate: float = 0.005
+    initial_perceived_food_ratio: float = _PFR0
+    land_development_rate: float = 0.005  # legacy parameter; not used by W3-03 LDR
     sfpc: float = _SFPC
 
     def init_stocks(self, ctx: RunContext) -> dict[str, Quantity]:
-        # CAI: 1st-order delay of cai_input = TAI*(1-FIALD). Initialized
-        # to 1900 equilibrium IO*FIOAA(1)*(1-FIALD(MPLD/MPAI≈1))≈IO*0.1*0.5.
+        # CAI stores the smoothed agricultural-input stock (canonical AI).
+        # Initialize to the 1900 equilibrium estimate so AIPH starts near
+        # the canonical 1900 baseline; see module docstring approximation note.
         cai_init = 0.0665e12 * 0.1 * 0.5
         return {
             "AL": Quantity(self.initial_arable_land, "hectares"),
             "LFERT": Quantity(self.initial_land_fertility, "veg_equiv_kg_per_ha_yr"),
+            "PAL": Quantity(self.initial_potential_arable_land, "hectares"),
+            "PFR": Quantity(self.initial_perceived_food_ratio, "dimensionless"),
             "CAI": Quantity(cai_init, "agricultural_input_units"),
         }
 
@@ -175,6 +216,18 @@ class AgricultureSector:
         al = stocks["AL"].magnitude
         lfert = stocks["LFERT"].magnitude
         cai = stocks["CAI"].magnitude
+        pal_q = stocks.get("PAL")
+        pal = (
+            pal_q.magnitude
+            if pal_q is not None
+            else self.initial_potential_arable_land
+        )
+        pfr_q = stocks.get("PFR")
+        pfr = (
+            pfr_q.magnitude
+            if pfr_q is not None
+            else self.initial_perceived_food_ratio
+        )
 
         # Read inputs
         io = inputs.get(
@@ -187,57 +240,19 @@ class AgricultureSector:
 
         iopc = io / max(pop, 1.0)
 
-        # ── Agricultural input allocation (W3-03: FPC/IFPC, IFPC is dynamic) ─
-        # Use last-step raw FPC; guard against bootstrap-zero from engine seed.
-        prev_fpc_q = inputs.get("food_per_capita")
-        prev_fpc = prev_fpc_q.magnitude if prev_fpc_q is not None else self.sfpc
-        if prev_fpc <= 1.0:
-            prev_fpc = self.sfpc
-        ifpc = table_lookup(iopc, _IFPC_X, _IFPC_Y)
-        fpc_ratio_alloc = prev_fpc / max(ifpc, 1.0)
-        fioaa = table_lookup(fpc_ratio_alloc, _FIOAA_X, _FIOAA_Y)
-
-        # ── FIALD split (land dev vs agricultural inputs) ─────────────
-        # AIPH from current smoothed CAI (FALM applied below). Use CAI for
-        # AIPH calc in marginal-productivity step (productive share only).
-        falm_x = prev_fpc / self.sfpc
-        falm = table_lookup(falm_x, _FALM_X, _FALM_Y)
+        # ── Perceived food ratio and maintenance share ────────────────
+        # FALM depends on the smoothed perceived food ratio PFR (a stock),
+        # not on instantaneous food_per_capita input.
+        falm = table_lookup(pfr, _FALM_X, _FALM_Y)
         ai_productive = cai * (1.0 - falm)
         aiph = ai_productive / max(al, 1.0)
 
-        # MLYMC = d(LYMC)/d(AIPH) — numerical derivative of LYMC curve.
-        _mlymc_delta = 1.0
+        # ── Canonical yield lookup tables ─────────────────────────────
         lymc_base = table_lookup(aiph, _LYMC_X, _LYMC_Y)
-        lymc_perturbed = table_lookup(
-            aiph + _mlymc_delta, _LYMC_X, _LYMC_Y
-        )
-        mlymc = (lymc_perturbed - lymc_base) / _mlymc_delta
-
-        # MPAI: marginal productivity of agricultural inputs = LFERT * MLYMC
-        mpai = max(lfert * mlymc, 1e-10)
-
-        # MPLD: marginal productivity of land development = LY / DCPH
-        dev_frac = 1.0 - al / max(self.potential_arable_land, 1.0)
-        dev_frac = min(max(dev_frac, 0.0), 1.0)
-        dcph = table_lookup(dev_frac, _DCPH_X, _DCPH_Y)
-        ly_now = lfert * lymc_base  # pollution factor applied later for yield,
-                                    # but MPLD uses base yield
-        mpld = ly_now / max(dcph, 1e-6)
-
-        fiald = table_lookup(mpld / mpai, _FIALD_X, _FIALD_Y)
-
-        # TAI and CAI dynamics
-        tai = io * fioaa
-        cai_input = tai * (1.0 - fiald)
-        d_cai = (cai_input - cai) / _ALAI
-
-        # ── Land yield ────────────────────────────────────────────────
-        # Air pollution effect on yield
-        io_ratio = io / _IO70
-        lymap = table_lookup(io_ratio, _LYMAP1_X, _LYMAP1_Y)
+        mlymc = table_lookup(aiph, _MLYMC_X, _MLYMC_Y)
 
         # ── Land yield multiplier selection ───────────────────────────
-        # World3-03 uses LYMC(AIPH) directly. The Cobb-Douglas form
+        # Direct World3-03 mode uses LYMC(AIPH). The Cobb-Douglas form
         # (Q71, Q84) applies only when an energy-supply or phosphorus
         # provider sector is installed; absent provider inputs default to
         # neutral 1.0. Raw shared keys never switch the mode.
@@ -278,35 +293,39 @@ class AgricultureSector:
                 * p_avail ** _CD_AG_PHOSPHORUS_EXP
             )
 
-        # Heat shock from climate (temperature anomaly)
+        # Air pollution effect on yield
+        io_ratio = io / _IO70
+        lymap = table_lookup(io_ratio, _LYMAP1_X, _LYMAP1_Y)
+
+        # Extension yield multipliers (neutral 1.0 when inactive)
         heat_shock = inputs.get(
             "heat_shock_multiplier",
             Quantity(1.0, "dimensionless"),
         ).magnitude
-
-        # Ecosystem services effect on yield
         esp_mult = inputs.get(
             "esp_multiplier",
             Quantity(1.0, "dimensionless"),
         ).magnitude
-
-        # SOC resilience: rooting depth threshold (Q84)
-        # When SOC < SOC_critical in PhosphorusSector, this drops non-linearly
         soc_resilience = inputs.get(
             "soc_resilience_multiplier",
             Quantity(1.0, "dimensionless"),
         ).magnitude
-
-        # Technology yield boost from adaptive_technology sector
         ag_tech_mult = inputs.get(
             "agriculture_tech_mult", Quantity(1.0, "dimensionless")
         ).magnitude
 
-        # Land yield = fertility * LYMC * pollution
-        #            * heat * ecosystem * soil_resilience * technology
-        land_yield = (
-            lfert * lymc * lymap * heat_shock * esp_mult * soc_resilience * ag_tech_mult
+        # Effective land yield: LFERT * LYMC * LYMAP plus active extension
+        # multipliers. MPLD/MPAI below use this same effective yield.
+        ly = (
+            lfert
+            * lymc
+            * lymap
+            * heat_shock
+            * esp_mult
+            * soc_resilience
+            * ag_tech_mult
         )
+        land_yield = ly
 
         # ── Food production ───────────────────────────────────────────
         food = al * land_yield * _LFH * (1.0 - _PL)
@@ -318,9 +337,29 @@ class AgricultureSector:
         food = max(food - trade_food_loss, 0.0)
         fpc = food / max(pop, 1.0)
 
+        # ── Agricultural input allocation (FPC/IFPC) ──────────────────
+        ifpc = table_lookup(iopc, _IFPC_X, _IFPC_Y)
+        fpc_ratio_alloc = fpc / max(ifpc, 1.0)
+        fioaa = table_lookup(fpc_ratio_alloc, _FIOAA_X, _FIOAA_Y)
+
+        # ── Marginal productivities and allocation split ──────────────
+        # DCPH uses remaining potentially arable land PAL relative to PALT.
+        pal_fraction = pal / max(self.total_potential_arable_land, 1.0)
+        dcph = table_lookup(pal_fraction, _DCPH_X, _DCPH_Y)
+
+        mpld = ly / (max(dcph, 1e-6) * _SD)
+        mpai = max(_ALAI * ly * mlymc / max(lymc, 1e-12), 1e-10)
+        fiald = table_lookup(mpld / mpai, _FIALD_X, _FIALD_Y)
+
+        # ── TAI and CAI (AI) dynamics ─────────────────────────────────
+        tai = io * fioaa
+        cai_input = tai * (1.0 - fiald)
+        d_cai = (cai_input - cai) / _ALAI
+
         # ── Land dynamics ─────────────────────────────────────────────
         # LDR = TAI * FIALD / DCPH (W3-03 canonical)
         land_dev = tai * fiald / max(dcph, 1e-6)
+        d_pal = -land_dev
 
         # Land erosion via land life: LLMY determines land lifetime
         ly_ratio = land_yield / _ILF
@@ -328,11 +367,15 @@ class AgricultureSector:
         land_life = _ALLN * llmy
         land_erosion = al / max(land_life, 1.0)
 
-        # Urban-industrial land use
+        # Urban-industrial land use (simplified; see module docstring)
         land_urban = pop * _UILPC / _UILDT * min(iopc / 400.0, 2.0)
         land_urban = min(land_urban, al * 0.01)  # cap at 1% of AL per year
 
         d_al = land_dev - land_erosion - land_urban
+
+        # ── Perceived food ratio dynamics ─────────────────────────────
+        fr = fpc / max(self.sfpc, 1e-9)
+        d_pfr = (fr - pfr) / _FSPD
 
         # ── Land fertility dynamics ───────────────────────────────────
         # Degradation from pollution (simplified: use pollution index as proxy)
@@ -346,6 +389,8 @@ class AgricultureSector:
         return {
             "d_AL": Quantity(d_al, "hectares"),
             "d_LFERT": Quantity(d_lfert, "veg_equiv_kg_per_ha_yr"),
+            "d_PAL": Quantity(d_pal, "hectares"),
+            "d_PFR": Quantity(d_pfr, "dimensionless"),
             "d_CAI": Quantity(d_cai, "agricultural_input_units"),
             "food": Quantity(food, "food_units"),
             "food_per_capita": Quantity(fpc, "food_units_per_person"),
@@ -354,6 +399,12 @@ class AgricultureSector:
             "aiph": Quantity(aiph, "agricultural_inputs_per_hectare"),
             "fiald": Quantity(fiald, "dimensionless"),
             "falm": Quantity(falm, "dimensionless"),
+            "pfr": Quantity(pfr, "dimensionless"),
+            "lymc": Quantity(lymc, "dimensionless"),
+            "mlymc": Quantity(mlymc, "dimensionless"),
+            "mpai": Quantity(mpai, "kg_per_dollar"),
+            "mpld": Quantity(mpld, "kg_per_dollar"),
+            "dcph": Quantity(dcph, "dollars_per_hectare"),
         }
 
     def declares_reads(self) -> list[str]:
@@ -361,7 +412,6 @@ class AgricultureSector:
             "industrial_output",
             "POP",
             "pollution_index",
-            "food_per_capita",
             "phosphorus_availability",
             "heat_shock_multiplier",
             "esp_multiplier",
@@ -375,6 +425,8 @@ class AgricultureSector:
         return [
             "AL",
             "LFERT",
+            "PAL",
+            "PFR",
             "CAI",
             "food",
             "food_per_capita",
@@ -383,6 +435,12 @@ class AgricultureSector:
             "aiph",
             "fiald",
             "falm",
+            "pfr",
+            "lymc",
+            "mlymc",
+            "mpai",
+            "mpld",
+            "dcph",
         ]
 
     def algebraic_loop_hints(self) -> list[dict[str, object]]:
@@ -391,18 +449,24 @@ class AgricultureSector:
     def metadata(self) -> dict[str, object]:
         return {
             "validation_status": ValidationStatus.EMPIRICALLY_ANCHORED,
-            "equation_source": EquationSource.SYNTHESIZED_FROM_PRIMARY_LITERATURE,
+            "equation_source": EquationSource.WORLD3_RECONSTRUCTED,
             "world7_alignment": WORLD7Alignment.APPROXIMATE,
             "approximations": [
-                "Land fertility degradation simplified from full LFDR chain",
-                "Cobb-Douglas LYMC = A·E^0.60·M^0.20·P^0.20 (Q71) used only when an energy-supply or phosphorus provider is installed",
+                "CAI stock implements canonical smoothed agricultural inputs (AI) rather than the canonical algebraic CAI; initialized to 1900 equilibrium estimate 3.325e9",
+                "Land fertility degradation/regeneration uses simplified pollution-index and inherent-fertility terms rather than full LFDR/LFRT chains",
+                "Urban-industrial land use uses a capped per-capita flow rather than the canonical UIL stock/UILPC table",
+                "World3 PYEAR table-pair switching, non-unit LYF, and non-standard FIOAA2/IFPC2/LYMAP2/LLMY2/ALAI2 branches are not implemented; standard-run branches are identical",
+                "Cobb-Douglas LYMC = A·E^0.60·M^0.20·P^0.20 (Q71) is an extension used only when an energy-supply or phosphorus provider is installed",
+                "CD mode uses the canonical MLYMC(AIPH) table with LYMC_CD as an approximation to the derivative of the Cobb-Douglas expression",
                 "M normalized from existing LYMC table",
                 "Absent energy/phosphorus provider factor defaults to neutral 1.0",
             ],
             "free_parameters": [
                 "initial_arable_land",
-                "potential_arable_land",
+                "initial_potential_arable_land",
+                "total_potential_arable_land",
                 "initial_land_fertility",
+                "initial_perceived_food_ratio",
                 "land_development_rate",
                 "sfpc",
                 "_CD_AG_ENERGY_EXP",
@@ -413,9 +477,20 @@ class AgricultureSector:
             "observables": [
                 "AL",
                 "LFERT",
+                "PAL",
+                "PFR",
                 "food",
                 "food_per_capita",
                 "land_yield",
+                "frac_io_to_agriculture",
+                "aiph",
+                "fiald",
+                "falm",
+                "lymc",
+                "mlymc",
+                "mpai",
+                "mpld",
+                "dcph",
             ],
-            "unit_notes": "hectares, food_units, kg/hectare/year",
+            "unit_notes": "hectares, food_units, kg/hectare/year; PFR/LYMC/MLYMC dimensionless",
         }
