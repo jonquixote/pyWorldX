@@ -1,33 +1,36 @@
-"""World3-03 reference trajectory connector.
+"""Approximate World3-03 structural reference trajectory connector.
 
-Provides canonical World3-03 Standard Run reference trajectories
-for structural validation (Layer 1 of the calibration stack).
+Provides approximate decadal World3-03 Standard Run trajectories for
+structural sanity checks (Layer 1 of the calibration stack). They are
+NOT empirical observations, not Nebel et al. validation data, and no
+pass/fail NRMSD threshold is prescribed.
 
-Source: Values extracted from wrld3-03.mdl Standard Run output,
-cross-referenced with PyWorld3-03 validation notebook and
-Herrington (2021) Figure 2 digitization.
+Source: approximate decadal values extracted from wrld3-03.mdl Standard
+Run output context, cross-referenced with PyWorld3-03 validation output
+and Herrington (2021) Figure 2 digitization.
 
-These are approximate trajectories for the Standard Run scenario
-(POLICY_YEAR=4000). They serve as structural validation targets:
-our engine should produce NRMSD < 0.05 against these when using
-correct W3-03 table values.
+Use these only for approximate structural shape comparisons in the
+Standard Run scenario (POLICY_YEAR=4000). For empirical validation use
+``pyworldx.validation.world3_reference.validate_empirical_nebel`` with
+caller-supplied empirical series.
 """
 
 from __future__ import annotations
 
-from typing import Any, Optional, cast
+from typing import Any, cast
 
 import numpy as np
 import pandas as pd
 
-# ── Canonical Standard Run reference data ─────────────────────────────
+# ── Approximate Standard Run structural reference data ────────────────
 #
-# Decadal values from the W3-03 Standard Run, 1900-2100.
-# Sources: PyWorld3-03 validation, Herrington (2021) Fig. 2,
+# Decadal values approximating the W3-03 Standard Run, 1900-2100.
+# Sources: rough PyWorld3-03 validation context, Herrington (2021) Fig. 2,
 # Meadows et al. (2004) Chapter 4 plots.
 #
 # These are approximate — exact values require running the Vensim MDL.
-# Sufficient for structural validation (NRMSD < 0.05 target).
+# Intended only for approximate structural shape checks; not empirical
+# validation data and no pass/fail NRMSD threshold is applied.
 
 _DECADES = np.array([
     1900, 1910, 1920, 1930, 1940, 1950, 1960, 1970, 1980, 1990,
@@ -99,20 +102,22 @@ _REFERENCE_DATA: dict[str, tuple[np.ndarray, np.ndarray, str]] = {
 
 
 class World3ReferenceConnector:
-    """Provides canonical World3-03 Standard Run reference trajectories.
+    """Provides approximate World3-03 Standard Run structural references.
 
-    This connector is used for Layer 1 validation: verifying that
-    our engine produces structurally correct behavior matching the
-    canonical W3-03 Standard Run.
+    This connector is used for Layer 1 structural sanity checks: verifying
+    that the engine produces roughly plausible World3-03 shapes. The
+    trajectories are approximate decadal values, not empirical data; do
+    not use them as empirical Nebel validation targets or assume a
+    paper-defined NRMSD pass threshold.
 
     Unlike other connectors, this doesn't fetch from external APIs.
-    It returns pre-computed trajectories embedded in this module.
+    It returns embedded approximate trajectories.
     """
 
     name = "world3_reference"
     source_url = "https://vensim.com/documentation/Models/Sample/WRLD3-03/wrld3-03.mdl"
 
-    def fetch(self, variable_name: str) -> Optional[pd.Series]:
+    def fetch(self, variable_name: str) -> pd.Series | None:
         """Return a reference trajectory as a year-indexed pd.Series.
 
         Args:
@@ -132,7 +137,7 @@ class World3ReferenceConnector:
         variable_name: str,
         start_year: int = 1900,
         end_year: int = 2100,
-    ) -> Optional[pd.Series]:
+    ) -> pd.Series | None:
         """Return a reference trajectory interpolated to annual resolution.
 
         Linearly interpolates between decadal reference points.
@@ -177,7 +182,7 @@ class World3ReferenceConnector:
         """List all available reference variables."""
         return list(_REFERENCE_DATA.keys())
 
-    def get_unit(self, variable_name: str) -> Optional[str]:
+    def get_unit(self, variable_name: str) -> str | None:
         """Return the unit for a variable."""
         if variable_name in _REFERENCE_DATA:
             return _REFERENCE_DATA[variable_name][2]

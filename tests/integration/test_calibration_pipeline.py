@@ -1,7 +1,11 @@
-"""Phase 5 integration tests: preset-based calibration and verification.
+"""Phase 5 pipeline smoke tests: preset-driven calibration wiring.
 
-Tests the full pipeline:
-  Preset -> ParameterRegistry -> Engine -> DataBridge -> NRMSD
+Most tests here use a clearly synthetic analytic trajectory generator scaled
+by preset parameters to exercise ParameterRegistry -> Scenario -> DataBridge
+-> NRMSD plumbing. It is NOT the real sector Engine. Real preset application
+to actual sectors and trajectory differences are covered in
+``tests/integration/test_nebel_validation.py`` and
+``tests/integration/test_pollution_integration.py``.
 """
 
 from __future__ import annotations
@@ -23,11 +27,12 @@ from pyworldx.scenarios.scenario import Scenario
 
 # ── Helpers ──────────────────────────────────────────────────────────────
 
-def _engine_from_preset(preset: ModelPreset):
-    """Build a simple engine factory from a preset.
+def _synthetic_engine_from_preset(preset: ModelPreset):
+    """Build a synthetic analytic trajectory factory from a preset.
 
-    Returns trajectories that scale based on key preset parameters,
-    giving us different outputs for different presets.
+    Returns trajectories that scale based on key preset parameters to give
+    different outputs for different presets. This is a pipeline smoke-test
+    double, not the real World3 sector engine.
     """
     registry = build_world3_parameter_registry()
     params = preset.apply_to_registry(registry)
@@ -94,12 +99,12 @@ def _engine_from_preset(preset: ModelPreset):
 # ═══════════════════════════════════════════════════════════════════════
 
 class TestPresetReferenceValidation:
-    """Validate presets against W3-03 reference trajectories."""
+    """Pipeline smoke tests against approximate structural reference targets."""
 
     def test_w303_against_reference(self):
-        """W3-03 preset engine vs reference should have finite NRMSD."""
+        """Synthetic W3-03 smoke trajectories vs reference have finite NRMSD."""
         connector = World3ReferenceConnector()
-        engine = _engine_from_preset(WORLD3_03)
+        engine = _synthetic_engine_from_preset(WORLD3_03)
 
         runner = EmpiricalCalibrationRunner(
             aligned_dir="/nonexistent",  # no empirical data needed
@@ -114,11 +119,11 @@ class TestPresetReferenceValidation:
         assert result.composite_nrmsd < 5.0
 
     def test_nebel_against_reference(self):
-        """Nebel preset should produce different NRMSD vs reference."""
+        """Synthetic Nebel smoke trajectories produce a different score."""
         connector = World3ReferenceConnector()
 
-        w3_engine = _engine_from_preset(WORLD3_03)
-        nebel_engine = _engine_from_preset(NEBEL_2024)
+        w3_engine = _synthetic_engine_from_preset(WORLD3_03)
+        nebel_engine = _synthetic_engine_from_preset(NEBEL_2024)
 
         runner = EmpiricalCalibrationRunner(
             aligned_dir="/nonexistent",
@@ -135,7 +140,7 @@ class TestPresetReferenceValidation:
 
 
 class TestCrossPresetComparison:
-    """Compare trajectories across W3-03 and Nebel presets."""
+    """Compare synthetic smoke trajectories across W3-03 and Nebel presets."""
 
     def test_presets_produce_different_params(self):
         """Registry with different presets yields different parameter values."""
@@ -152,9 +157,9 @@ class TestCrossPresetComparison:
         assert w3_params["capital.icor"] != nebel_params["capital.icor"]
 
     def test_presets_produce_different_trajectories(self):
-        """Different presets should produce observably different trajectories."""
-        w3_engine = _engine_from_preset(WORLD3_03)
-        nebel_engine = _engine_from_preset(NEBEL_2024)
+        """Synthetic smoke trajectories differ between presets."""
+        w3_engine = _synthetic_engine_from_preset(WORLD3_03)
+        nebel_engine = _synthetic_engine_from_preset(NEBEL_2024)
 
         w3_trajs, w3_time = w3_engine({})
         nebel_trajs, nebel_time = nebel_engine({})
@@ -170,9 +175,9 @@ class TestCrossPresetComparison:
         assert w3_io_2050 != nebel_io_2050
 
     def test_nebel_has_later_peaks(self):
-        """Nebel's higher alic should push industrial output peak later."""
-        w3_engine = _engine_from_preset(WORLD3_03)
-        nebel_engine = _engine_from_preset(NEBEL_2024)
+        """Synthetic smoke double encodes a later IO peak for Nebel alic."""
+        w3_engine = _synthetic_engine_from_preset(WORLD3_03)
+        nebel_engine = _synthetic_engine_from_preset(NEBEL_2024)
 
         w3_trajs, w3_time = w3_engine({})
         nebel_trajs, nebel_time = nebel_engine({})
@@ -183,10 +188,10 @@ class TestCrossPresetComparison:
         assert nebel_io_peak_year >= w3_io_peak_year
 
     def test_all_presets_produce_valid_trajectories(self):
-        """Every registered preset produces finite, positive key trajectories."""
+        """Every preset yields finite, positive synthetic smoke trajectories."""
         for name in list_presets():
             preset = get_preset(name)
-            engine = _engine_from_preset(preset)
+            engine = _synthetic_engine_from_preset(preset)
             trajs, time = engine({})
 
             assert len(time) == 201, f"{name}: wrong time length"
@@ -228,7 +233,7 @@ class TestScenarioFromPresetIntegration:
 
 
 class TestBridgeObjectiveWithPresets:
-    """Test that DataBridge objective functions work with preset engines."""
+    """DataBridge objective wiring with synthetic preset smoke trajectories."""
 
     def test_objective_from_reference_targets(self):
         """Build an objective from reference targets and evaluate."""
@@ -249,7 +254,7 @@ class TestBridgeObjectiveWithPresets:
         ]
 
         bridge = DataBridge(normalize=True)
-        engine = _engine_from_preset(WORLD3_03)
+        engine = _synthetic_engine_from_preset(WORLD3_03)
         objective = bridge.build_objective(targets, engine)
 
         score = objective({})
@@ -258,7 +263,7 @@ class TestBridgeObjectiveWithPresets:
         assert score > 0  # won't be perfect match
 
     def test_nebel_objective_differs_from_w303(self):
-        """Nebel and W3-03 should give different objective scores."""
+        """Synthetic Nebel and W3-03 smoke objectives differ."""
         connector = World3ReferenceConnector()
         targets_dicts = connector.to_calibration_targets()
 
@@ -277,8 +282,8 @@ class TestBridgeObjectiveWithPresets:
 
         bridge = DataBridge(normalize=True)
 
-        w3_engine = _engine_from_preset(WORLD3_03)
-        nebel_engine = _engine_from_preset(NEBEL_2024)
+        w3_engine = _synthetic_engine_from_preset(WORLD3_03)
+        nebel_engine = _synthetic_engine_from_preset(NEBEL_2024)
 
         w3_score = bridge.build_objective(targets, w3_engine)({})
         nebel_score = bridge.build_objective(targets, nebel_engine)({})

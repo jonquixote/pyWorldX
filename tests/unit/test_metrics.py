@@ -8,7 +8,10 @@ import pytest
 from pyworldx.calibration.metrics import (
     NEBEL_2023_BOUNDS,
     NEBEL_2023_CALIBRATION_CONFIG,
+    NEBEL_2023_REPRODUCTION_TARGETS,
     NEBEL_2023_TOTAL_NRMSD_BOUND,
+    NEBEL_2023_TOTAL_REPRODUCTION_TARGET,
+    NEBEL_2023_WEIGHTS,
     CalibrationResult,
     CrossValidationConfig,
     nrmsd_change_rate,
@@ -92,6 +95,35 @@ class TestCrossValidation:
 
 
 class TestConstants:
+    def test_nebel_reproduction_targets_exist(self) -> None:
+        assert "population" in NEBEL_2023_REPRODUCTION_TARGETS
+        assert NEBEL_2023_REPRODUCTION_TARGETS["population"] == (
+            0.019,
+            "direct",
+        )
+
+    def test_nebel_weights_match_paper(self) -> None:
+        assert NEBEL_2023_WEIGHTS == {
+            "population": 1.0,
+            "industrial_output": 0.5,
+            "food_per_capita": 0.7,
+            "pollution": 0.5,
+            "nonrenewable_resources": 0.5,
+            "service_per_capita": 0.5,
+            "human_welfare_hdi": 0.7,
+            "ecological_footprint": 0.7,
+        }
+
+    def test_total_reproduction_target(self) -> None:
+        assert NEBEL_2023_TOTAL_REPRODUCTION_TARGET == 0.2719
+
+    def test_legacy_bound_names_are_target_aliases(self) -> None:
+        assert NEBEL_2023_BOUNDS is NEBEL_2023_REPRODUCTION_TARGETS
+        assert (
+            NEBEL_2023_TOTAL_NRMSD_BOUND
+            == NEBEL_2023_TOTAL_REPRODUCTION_TARGET
+        )
+
     def test_nebel_bounds_exist(self) -> None:
         assert "population" in NEBEL_2023_BOUNDS
         assert NEBEL_2023_BOUNDS["population"] == (0.019, "direct")

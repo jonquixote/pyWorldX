@@ -12,8 +12,9 @@ Available presets:
     corrigendum DOI: 10.1111/jiec.70042)
 
 Herrington (2021) is NOT a preset — she ran stock W3-03 in 4 scenarios
-without changing parameters. Her data is used as validation targets in
-the World3ReferenceConnector.
+without changing parameters. Figure 2 digitization informs the approximate
+structural reference in World3ReferenceConnector; that reference is not
+empirical Nebel validation data.
 """
 
 from __future__ import annotations
