@@ -60,6 +60,19 @@ Implement every fix recommended by the independent review of the pyWorldX flat-s
 - Patch 01 food per capita exceeds the approximate W3 reference in all 131 years 1970–2100 (1970 `415.9` vs `320`; 2050 `300.4` vs `265`; 2100 `217.4` vs `180`).
 - Full 16-sector run still collapses (warming `3.796°C` 1902, `8.424°C` 1904; food zero 1904; population floor; 1200 balance-auditor FAIL results). This is pre-existing and must remain explicitly open unless an experiment resolves it.
 
+### WS2 canonical agriculture record (commit `604afc3`)
+
+- Direct-mode tables/equations canonicalized in `pyworldx/sectors/agriculture.py`; explicit direct-mode exceptions documented in module docstring/metadata: CAI/`AI` initialization and smoothed stock, simplified LFDR/LFRT, simplified urban land, standard-run PYEAR/LYF branch scope, CD extension using canonical MLYMC approximation, neutral absent CD factors.
+- Six-sector standard run after WS2 (201 yearly points, 1900–2100): all finite/non-flat.
+  - POP: 1.600bn initial, 3.899bn 1970, 8.272bn 2020, peak 9.010bn @2036, 4.812bn 2100.
+  - IO: 66.50bn initial, 718.4bn 1970, 2.760tn 2020, peak 2.768tn @2022, 58.91bn 2100.
+  - FPC: 250.3 initial, 412.6 1970, 464.0 2020 (peak 464.0 @2019), 211.4 2100.
+  - NR: 1.000tn initial, 921.1bn 1970, 477.4bn 2020, 142.2bn 2100.
+  - PPOL (pre-WS3): 25.0m initial, 9.94m 1970, 41.06m 2020, 122.97m 2100.
+  - PAL: 2.300bn initial, 1.724bn 1970, 1.136bn 2000, 520.9m 2100, monotone non-increasing.
+  - PFR: 1.000 initial, 1.802 1970, 2.028 peak @2019, 0.911 2100.
+- Pre-existing six-sector balance-auditor output reports 1200 FAIL results both before and after WS2; not introduced by this workstream.
+
 ### Reproduced validation and test evidence
 
 - `tests/integration/test_nebel_validation.py` compares default sectors against approximate `World3ReferenceConnector` values, not empirical Nebel data; it never applies presets. Default/P1/P1+P2 reports: `0/7` total `1.1425` base; `3/7` `2.8183` P1; `4/7` `3.1908` P1+P2. It writes tracked `validation_report_nebel2023.md` as a test side effect and uses an unweighted mean.
@@ -110,7 +123,7 @@ Implement every fix recommended by the independent review of the pyWorldX flat-s
 |---|---|---|---|---|
 | G0 | Approval, branch base decision, baseline capture | — | owner approval | DONE — approved 2026-12-28; branch `fix/standard-run-remediation` from `0857cb4`; baseline captured (see §2) |
 | G1 | WS1 — provider/capability selection + neutral registrar | High | G0 | DONE — commit `b00e8e5`; capability detection via `declares_writes`, registrar explicit provider flag, six-sector+registrar equality and partial-provider tests pass; stale pre-WS1 snapshot test temporarily xfailed pending WS6 |
-| G2 | WS2 — canonicalize agriculture equations or scope honestly | High/Medium | G1 | Not started |
+| G2 | WS2 — canonicalize agriculture equations or scope honestly | High/Medium | G1 | DONE — commit `604afc3`; canonical LYMC 26 points + MLYMC table, PAL/PALT DCPH, PFR/FALM smoothing, effective-yield MPLD/MPAI/FIALD; CD extension capability-gated and documented; 15 new canonical tests + updated stale test; full suite 1134 passed, 1 skipped, 1 xfailed |
 | G3 | WS3 — pollution physics + PPTD/Nebel correction | High | G1; numeric sign-off after G2 | Not started |
 | G4 | WS4 — split and rebuild validation | High | G2, G3 (API design may start earlier) | Not started |
 | G5 | WS5 — scenario overrides and `absolute_decoupling` | Medium | G1 | Not started |
@@ -386,7 +399,7 @@ Run extra ideas only in addition to the baseline gates, with a timebox and rever
 |---|---|---|---|
 | D0 | Base branch: `0857cb4` vs `dbca452` | APPROVED — branch `fix/standard-run-remediation` from current `0857cb4`; preserve existing data-pipeline delta, no reset/checkout/rewrite | `fix/standard-run-remediation` |
 | D1 | Provider/capability mechanism for WS1 | APPROVED — explicit `RunContext.capabilities` derived by Engine from `declares_writes()`; registrar takes explicit `has_supply_provider`; no mode switches on raw keys; minimal test doubles tolerate fallback | `b00e8e5` |
-| D2 | Agriculture canonicalization scope | Recommended: canonicalize direct branch; label CD extension/remaining gaps | — |
+| D2 | Agriculture canonicalization scope | APPROVED — canonicalized direct branch (tables, PAL/PALT, PFR/FALM, effective-yield MPLD/MPAI/FIALD); CD extension capability-gated and labeled; remaining approximations listed in module docstring/metadata | `604afc3` |
 | D3 | Pollution fix and DELAY3 initialization | Recommended: `ppapr=dl3`, canonical PPGAO, steady-state init | — |
 | D4 | Structural vs empirical validation data/API | Recommended: split; no unlicensed data; explicit missing statuses | — |
 | D5 | Override strictness + FCAOR clamp | Recommended: fail loud/structured report; implement clamp | — |
@@ -406,13 +419,21 @@ Run extra ideas only in addition to the baseline gates, with a timebox and rever
 - Decision: ADOPT / REJECT / DEFER — reason:
 ```
 
+### EXP-2: Canonicalize World3-03 direct agriculture (2026-12-29)
+
+- Hypothesis: fixing LYMC/MLYMC/PAL/PFR/MPLD/MPAI removes noncanonical agriculture dynamics while keeping the six-sector run finite and non-flat.
+- Branch/flag/commit: `fix/standard-run-remediation` / `604afc3`.
+- Commands/metrics: full `pytest tests` 1134 passed, 1 skipped, 1 xfailed; six-sector trajectory values recorded in §2 WS2 record (POP peaks 9.010bn @2036, IO peaks 2.768tn @2022, PAL declines to 520.9m @2100).
+- Tests/regressions: 15 canonical tests added in `tests/unit/test_agriculture_canonical.py`; 2 stale tests updated in `tests/unit/test_investment_chain.py`; pre-existing 1200 balance-auditor FAILs unchanged.
+- Decision: ADOPT — direct-mode canonicalization retained; CD extension uses canonical MLYMC approximation and remaining LFDR/LFRT, urban land, CAI init, and branch-scope exceptions are labeled.
+
 ---
 
 ## 14. Definition of done (final checklist)
 
 - [x] Owner approved implementation and base branch (D0); plan copied to repo (`docs/plans/PLAN_STANDARD_RUN_REMEDIATION.md`).
 - [x] WS1/G1: capability/provider selection + neutral registrar; six-sector+registrar and partial-sector tests pass (`b00e8e5`).
-- [ ] WS2/G2: canonical `LYMC`, `MLYMC`, `MPAI`, `MPLD`, `FALM`, `DCPH` implemented/tested (or exceptions explicitly scoped and labeled).
+- [x] WS2/G2: canonical `LYMC`, `MLYMC`, `MPAI`, `MPLD`, `FALM`, `DCPH` implemented/tested; remaining approximations explicitly scoped and labeled (`604afc3`).
 - [ ] WS3/G3: `DELAY3` unity gain, canonical agricultural generation, default `PPTD=20`, Nebel `PPTD=116.38`, sim-based tests pass; stale names fixed.
 - [ ] WS4/G4: structural vs empirical validation separated, preset-aware, weighted/missing-status correct, no tracked report writes; data gaps disclosed.
 - [ ] WS5/G5: overrides no longer silently skip; `absolute_decoupling` cap verified; scenario tests pass.
