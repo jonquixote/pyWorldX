@@ -89,6 +89,16 @@ Implement every fix recommended by the independent review of the pyWorldX flat-s
 - Fresh post-WS3 16-sector sentinel (`make_phase2_sectors`, 201 points): still collapses; food and food/capita reach zero at 1916 and stay there; POP falls to 70,999 by 2100; PPOL falls to 10.6 and PPOLX to `7.8e-8`; `temperature_anomaly` max 1.044 @1913; 1200/1200 balance audits FAIL. Collapse remains explicitly open for WS8/E6.
 - WS3 tests: `tests/unit/test_pollution_physics.py` (14 tests) plus updated phase05/preset/calibration tests and `tests/integration/test_pollution_integration.py` (4 tests). Full suite after WS3: 1154 passed, 1 skipped, 1 xfailed; ruff/mypy clean on changed files.
 
+### WS4 validation record (commit `c01c479`)
+
+- APIs split in `pyworldx/validation/world3_reference.py`: `validate_structural_world3` produces structural-only reports (no bounds/pass-fail; approx decadal reference caveat) and `validate_empirical_nebel` implements empirical Nebel semantics: all 8 variables including `service_per_capita -> service_output_per_capita`, paper weights (pop 1.0; NR/IO/service/pollution 0.5; food/HWI/EF 0.7), weighted NRMSD, explicit `insufficient_data`/`overall_passed=False` for missing/non-overlapping/empty data. Legacy `validate_against_nebel2023` delegates to empirical validation.
+- `NEBEL_2023_REPRODUCTION_TARGETS` and `NEBEL_2023_TOTAL_REPRODUCTION_TARGET` replace bound wording (legacy aliases retained); Table 1 values are labeled reproduction targets, not paper-defined universal upper bounds. Paper weights added as `NEBEL_2023_WEIGHTS`.
+- Preset-aware helpers `build_world3_validation_sectors` / `run_world3_trajectories` apply `Scenario.from_preset` to real six-sector models. Tests verify W3-03 vs Nebel actual `pptd` 20 vs 116.38, other overrides, and distinct trajectories. `tests/integration/test_calibration_pipeline.py` synthetic analytic trajectories are explicitly labeled pipeline smoke tests, not Engine runs.
+- Approximate `World3ReferenceConnector` docstrings relabeled structural-only; stale tracked `validation_report_nebel2023.md` deleted and no test recreates/mutates it (artifacts only caller/`tmp_path`).
+- Coverage gaps disclosed: official SI provides only population/HWI; full 8-series empirical data is not vendored and unlicensed sources are not used. Integration tests verify actual-model mapping/reporting of missing required series as `insufficient_data`, with optional full-dataset test skipped for that documented reason; synthetic complete-data tests verify hand-calculated weighted NRMSD and pass/fail status.
+- Post-WS4 structural metrics against approximate decadal reference (1900–2100 inclusive, 8 variables): W3-03 mean 3.2663 (pop 0.0931, IO 2.0038, food 7.7456, NR 0.6569, PPOLX 1.0352, LE 0.2782, HWI 0.2109, EF 14.1067); Nebel-2024 mean 3.2091 (pop 0.2027, IO 2.1666, food 5.0179, NR 0.6258, PPOLX 1.6921, LE 0.1792, HWI 0.1692, EF 15.6195). Structural only — not empirical Nebel pass/fail.
+- Full suite after WS4: 1173 passed, 2 skipped, 1 xfailed; ruff/mypy clean on changed files; `git status` clean (no tracked validation report).
+
 ### Reproduced validation and test evidence
 
 - `tests/integration/test_nebel_validation.py` compares default sectors against approximate `World3ReferenceConnector` values, not empirical Nebel data; it never applies presets. Default/P1/P1+P2 reports: `0/7` total `1.1425` base; `3/7` `2.8183` P1; `4/7` `3.1908` P1+P2. It writes tracked `validation_report_nebel2023.md` as a test side effect and uses an unweighted mean.
@@ -141,7 +151,7 @@ Implement every fix recommended by the independent review of the pyWorldX flat-s
 | G1 | WS1 — provider/capability selection + neutral registrar | High | G0 | DONE — commit `b00e8e5`; capability detection via `declares_writes`, registrar explicit provider flag, six-sector+registrar equality and partial-provider tests pass; stale pre-WS1 snapshot test temporarily xfailed pending WS6 |
 | G2 | WS2 — canonicalize agriculture equations or scope honestly | High/Medium | G1 | DONE — commit `604afc3`; canonical LYMC 26 points + MLYMC table, PAL/PALT DCPH, PFR/FALM smoothing, effective-yield MPLD/MPAI/FIALD; CD extension capability-gated and documented; 15 new canonical tests + updated stale test; full suite 1134 passed, 1 skipped, 1 xfailed |
 | G3 | WS3 — pollution physics + PPTD/Nebel correction | High | G1; numeric sign-off after G2 | DONE — commits `773621f` (delay/generation) and `e6d45b4` (PPTD/default/preset/tests); full suite 1154 passed, 1 skipped, 1 xfailed; 16-sector sentinel still open |
-| G4 | WS4 — split and rebuild validation | High | G2, G3 (API design may start earlier) | In progress |
+| G4 | WS4 — split and rebuild validation | High | G2, G3 (API design may start earlier) | DONE — commit `c01c479`; structural vs empirical APIs split, real presets applied, paper weights/weighted NRMSD/missing `insufficient_data`, stale tracked report deleted; full suite 1173 passed, 2 skipped, 1 xfailed |
 | G5 | WS5 — scenario overrides and `absolute_decoupling` | Medium | G1 | Not started |
 | G6 | WS6 — independent tests, restored assertions, baselines | Medium/High | G1–G5 | Not started |
 | G7 | WS7 — report/doc corrections, artifacts, final verification | Medium | G2–G6 | Not started |
@@ -417,7 +427,7 @@ Run extra ideas only in addition to the baseline gates, with a timebox and rever
 | D1 | Provider/capability mechanism for WS1 | APPROVED — explicit `RunContext.capabilities` derived by Engine from `declares_writes()`; registrar takes explicit `has_supply_provider`; no mode switches on raw keys; minimal test doubles tolerate fallback | `b00e8e5` |
 | D2 | Agriculture canonicalization scope | APPROVED — canonicalized direct branch (tables, PAL/PALT, PFR/FALM, effective-yield MPLD/MPAI/FIALD); CD extension capability-gated and labeled; remaining approximations listed in module docstring/metadata | `604afc3` |
 | D3 | Pollution fix and DELAY3 initialization | APPROVED/IMPLEMENTED — `ppapr=PPDL3` unity gain (independent of PPTD), positive finite PPTD validation, stages initialized to baseline 1900 generation `8.8445e6`, canonical PPGAO `AIPH*AL*FIPM*AMTI`, World3 default 20 / Nebel 116.38; toxin module default corrected to 116.38 only | `773621f`, `e6d45b4` |
-| D4 | Structural vs empirical validation data/API | Recommended: split; no unlicensed data; explicit missing statuses | — |
+| D4 | Structural vs empirical validation data/API | APPROVED/IMPLEMENTED — split APIs; structural approx-reference only, no pass/fail bounds; empirical uses all 8 vars, paper weights, weighted NRMSD, explicit missing `insufficient_data`; official SI coverage gap disclosed (pop/HWI only), no unlicensed vendoring; stale tracked report removed | `c01c479` |
 | D5 | Override strictness + FCAOR clamp | Recommended: fail loud/structured report; implement clamp | — |
 | D6 | Snapshot handling | Recommended: rename, explicit W3 preset, drift-only, regenerate at end | — |
 | D7 | Nebel `PPTD` | **Mandatory baseline:** 116.38 (corrigendum); World3 default 20 | `docs/plans/PLAN_NEBEL_NORMALIZE.md` |
@@ -459,7 +469,7 @@ Run extra ideas only in addition to the baseline gates, with a timebox and rever
 - [x] WS1/G1: capability/provider selection + neutral registrar; six-sector+registrar and partial-sector tests pass (`b00e8e5`).
 - [x] WS2/G2: canonical `LYMC`, `MLYMC`, `MPAI`, `MPLD`, `FALM`, `DCPH` implemented/tested; remaining approximations explicitly scoped and labeled (`604afc3`).
 - [x] WS3/G3: `DELAY3` unity gain, canonical agricultural generation, default `PPTD=20`, Nebel `PPTD=116.38`, sim-based tests pass; stale names fixed (`773621f`, `e6d45b4`).
-- [ ] WS4/G4: structural vs empirical validation separated, preset-aware, weighted/missing-status correct, no tracked report writes; data gaps disclosed.
+- [x] WS4/G4: structural vs empirical validation separated, preset-aware, weighted/missing-status correct, no tracked report writes; data gaps disclosed (`c01c479`).
 - [ ] WS5/G5: overrides no longer silently skip; `absolute_decoupling` cap verified; scenario tests pass.
 - [ ] WS6/G6: restored assertions, stronger independent trajectory/equation tests, drift-only snapshot regenerated with provenance.
 - [ ] WS7/G7: report/doc corrections L1–L5 complete; final tables/CSV reproducible; tests/lint/mypy recorded; clean worktree.
