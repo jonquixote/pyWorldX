@@ -73,6 +73,22 @@ Implement every fix recommended by the independent review of the pyWorldX flat-s
   - PFR: 1.000 initial, 1.802 1970, 2.028 peak @2019, 0.911 2100.
 - Pre-existing six-sector balance-auditor output reports 1200 FAIL results both before and after WS2; not introduced by this workstream.
 
+### WS3 pollution record (commits `773621f`, `e6d45b4`)
+
+- `DELAY3` is now a unity-gain 3-stage cascade (`ppapr = PPDL3`, stage time constant `PPTD/3`); `PPTD` must be finite and positive, and stages initialize at baseline 1900 generation `8.8445e6` (`PPGAO0 3.192e6 + PPGIO0 5.6525e6`) so constant forcing has no artificial startup ramp.
+- Agricultural generation is canonical `PPGAO = AIPH * AL * FIPM * AMTI` (food proxy removed; missing inputs default to zero). Industrial generation remains `NRUR * FRPM * IMEF * IMTI` with the base-run `NRUF=1` simplification documented.
+- World3-03 default `PPTD=20`; registry default `20`, bounds `(5, 200)`; corrected `NEBEL_2024` override `116.38` (corrigendum DOI `10.1111/jiec.70042`) applied to a real `PollutionSector`. `pollution_toxins.py` independent delay default corrected `111.8 -> 116.38`; no toxin equations changed.
+- Six-sector standard run after WS3 (201 yearly points, 1900–2100), all finite/positive:
+  - POP: 1.600bn initial, 3.898bn 1970, 7.795bn 2020, peak 8.121bn @2030, 3.269bn 2100.
+  - IO: 66.50bn initial, 718.6bn 1970, 2.498tn 2020, peak 2.498tn @2020, 75.29bn 2100.
+  - FPC: 250.3 initial, 412.7 1970, 341.9 2020, peak 417.0 @1982, 187.4 2100.
+  - NR: 1.000tn initial, 921.1bn 1970, 499.1bn 2020, 174.96bn 2100.
+  - PPOL: 25.0m initial, 125.6m 1970, 895.1m 2020, peak 1.608bn @2043, 160.5m 2100.
+  - PPOLX: 0.1838 initial, 0.8926 1970, 6.327 2020, peak 11.825 @2044, 1.242 2100.
+- Six-sector `NEBEL_2024` run (PPT 116.38, `ahl70=1.6`, etc.): POP 1.600bn -> 3.936bn 1970 -> 8.488bn 2020, peak 9.507bn @2039, 4.251bn 2100; IO 62.34bn -> 721.3bn 1970, peak 3.052tn @2024, 76.45bn 2100; FPC peak 478.2 @2021, 151.96 2100; NR 1.1tn -> 150.4bn 2100; PPOL 25.0m -> 29.01m 1970 -> 117.25m 2020 -> 599.5m 2100; PPOLX 0.1838 -> 0.2096 1970 -> 0.8332 2020 -> 4.399 2100.
+- Fresh post-WS3 16-sector sentinel (`make_phase2_sectors`, 201 points): still collapses; food and food/capita reach zero at 1916 and stay there; POP falls to 70,999 by 2100; PPOL falls to 10.6 and PPOLX to `7.8e-8`; `temperature_anomaly` max 1.044 @1913; 1200/1200 balance audits FAIL. Collapse remains explicitly open for WS8/E6.
+- WS3 tests: `tests/unit/test_pollution_physics.py` (14 tests) plus updated phase05/preset/calibration tests and `tests/integration/test_pollution_integration.py` (4 tests). Full suite after WS3: 1154 passed, 1 skipped, 1 xfailed; ruff/mypy clean on changed files.
+
 ### Reproduced validation and test evidence
 
 - `tests/integration/test_nebel_validation.py` compares default sectors against approximate `World3ReferenceConnector` values, not empirical Nebel data; it never applies presets. Default/P1/P1+P2 reports: `0/7` total `1.1425` base; `3/7` `2.8183` P1; `4/7` `3.1908` P1+P2. It writes tracked `validation_report_nebel2023.md` as a test side effect and uses an unweighted mean.
@@ -124,8 +140,8 @@ Implement every fix recommended by the independent review of the pyWorldX flat-s
 | G0 | Approval, branch base decision, baseline capture | — | owner approval | DONE — approved 2026-12-28; branch `fix/standard-run-remediation` from `0857cb4`; baseline captured (see §2) |
 | G1 | WS1 — provider/capability selection + neutral registrar | High | G0 | DONE — commit `b00e8e5`; capability detection via `declares_writes`, registrar explicit provider flag, six-sector+registrar equality and partial-provider tests pass; stale pre-WS1 snapshot test temporarily xfailed pending WS6 |
 | G2 | WS2 — canonicalize agriculture equations or scope honestly | High/Medium | G1 | DONE — commit `604afc3`; canonical LYMC 26 points + MLYMC table, PAL/PALT DCPH, PFR/FALM smoothing, effective-yield MPLD/MPAI/FIALD; CD extension capability-gated and documented; 15 new canonical tests + updated stale test; full suite 1134 passed, 1 skipped, 1 xfailed |
-| G3 | WS3 — pollution physics + PPTD/Nebel correction | High | G1; numeric sign-off after G2 | Not started |
-| G4 | WS4 — split and rebuild validation | High | G2, G3 (API design may start earlier) | Not started |
+| G3 | WS3 — pollution physics + PPTD/Nebel correction | High | G1; numeric sign-off after G2 | DONE — commits `773621f` (delay/generation) and `e6d45b4` (PPTD/default/preset/tests); full suite 1154 passed, 1 skipped, 1 xfailed; 16-sector sentinel still open |
+| G4 | WS4 — split and rebuild validation | High | G2, G3 (API design may start earlier) | In progress |
 | G5 | WS5 — scenario overrides and `absolute_decoupling` | Medium | G1 | Not started |
 | G6 | WS6 — independent tests, restored assertions, baselines | Medium/High | G1–G5 | Not started |
 | G7 | WS7 — report/doc corrections, artifacts, final verification | Medium | G2–G6 | Not started |
@@ -400,7 +416,7 @@ Run extra ideas only in addition to the baseline gates, with a timebox and rever
 | D0 | Base branch: `0857cb4` vs `dbca452` | APPROVED — branch `fix/standard-run-remediation` from current `0857cb4`; preserve existing data-pipeline delta, no reset/checkout/rewrite | `fix/standard-run-remediation` |
 | D1 | Provider/capability mechanism for WS1 | APPROVED — explicit `RunContext.capabilities` derived by Engine from `declares_writes()`; registrar takes explicit `has_supply_provider`; no mode switches on raw keys; minimal test doubles tolerate fallback | `b00e8e5` |
 | D2 | Agriculture canonicalization scope | APPROVED — canonicalized direct branch (tables, PAL/PALT, PFR/FALM, effective-yield MPLD/MPAI/FIALD); CD extension capability-gated and labeled; remaining approximations listed in module docstring/metadata | `604afc3` |
-| D3 | Pollution fix and DELAY3 initialization | Recommended: `ppapr=dl3`, canonical PPGAO, steady-state init | — |
+| D3 | Pollution fix and DELAY3 initialization | APPROVED/IMPLEMENTED — `ppapr=PPDL3` unity gain (independent of PPTD), positive finite PPTD validation, stages initialized to baseline 1900 generation `8.8445e6`, canonical PPGAO `AIPH*AL*FIPM*AMTI`, World3 default 20 / Nebel 116.38; toxin module default corrected to 116.38 only | `773621f`, `e6d45b4` |
 | D4 | Structural vs empirical validation data/API | Recommended: split; no unlicensed data; explicit missing statuses | — |
 | D5 | Override strictness + FCAOR clamp | Recommended: fail loud/structured report; implement clamp | — |
 | D6 | Snapshot handling | Recommended: rename, explicit W3 preset, drift-only, regenerate at end | — |
@@ -427,6 +443,14 @@ Run extra ideas only in addition to the baseline gates, with a timebox and rever
 - Tests/regressions: 15 canonical tests added in `tests/unit/test_agriculture_canonical.py`; 2 stale tests updated in `tests/unit/test_investment_chain.py`; pre-existing 1200 balance-auditor FAILs unchanged.
 - Decision: ADOPT — direct-mode canonicalization retained; CD extension uses canonical MLYMC approximation and remaining LFDR/LFRT, urban land, CAI init, and branch-scope exceptions are labeled.
 
+### EXP-3: Deeper pollution canonicalization check (2026-12-29)
+
+- Hypothesis: after fixing unity-gain `DELAY3` and canonical `PPGAO`, residual PPOLX gap from structural reference may come from `PPOL70`/`AHL`/absorption/`PPGF`/industrial generation constants.
+- Branch/flag/commit: `fix/standard-run-remediation` / `773621f`, `e6d45b4`.
+- Commands/metrics: full `pytest tests` 1154 passed, 1 skipped, 1 xfailed. Six-sector World3 PPOLX 2020 6.33 (peak 11.82 @2044) vs decadal structural reference 13.5 in 2020 (approximate connector, 1970 normalized 1.0); Nebel preset PPOLX 2020 0.83 and 2100 4.40 because `PPTD=116.38`.
+- Tests/regressions: unit/integration physics tests validate unity DC gain, cascade transient, startup, PPGAO, invalid PPTD, preset application and six-sector sanity; no constants tuned. 16-sector sentinel still collapses (see §2 WS3 record).
+- Decision: DEFER deeper constants audit — physics fields are now structurally correct and output remains finite/non-flat; changing `PPOL70`/`AHL`/`PPGF` without canonical provenance would risk tuning to old numbers. Recorded gap remains visible in structural validation (WS4) and report (WS7).
+
 ---
 
 ## 14. Definition of done (final checklist)
@@ -434,7 +458,7 @@ Run extra ideas only in addition to the baseline gates, with a timebox and rever
 - [x] Owner approved implementation and base branch (D0); plan copied to repo (`docs/plans/PLAN_STANDARD_RUN_REMEDIATION.md`).
 - [x] WS1/G1: capability/provider selection + neutral registrar; six-sector+registrar and partial-sector tests pass (`b00e8e5`).
 - [x] WS2/G2: canonical `LYMC`, `MLYMC`, `MPAI`, `MPLD`, `FALM`, `DCPH` implemented/tested; remaining approximations explicitly scoped and labeled (`604afc3`).
-- [ ] WS3/G3: `DELAY3` unity gain, canonical agricultural generation, default `PPTD=20`, Nebel `PPTD=116.38`, sim-based tests pass; stale names fixed.
+- [x] WS3/G3: `DELAY3` unity gain, canonical agricultural generation, default `PPTD=20`, Nebel `PPTD=116.38`, sim-based tests pass; stale names fixed (`773621f`, `e6d45b4`).
 - [ ] WS4/G4: structural vs empirical validation separated, preset-aware, weighted/missing-status correct, no tracked report writes; data gaps disclosed.
 - [ ] WS5/G5: overrides no longer silently skip; `absolute_decoupling` cap verified; scenario tests pass.
 - [ ] WS6/G6: restored assertions, stronger independent trajectory/equation tests, drift-only snapshot regenerated with provenance.
