@@ -6,6 +6,7 @@ import pytest
 
 from pyworldx.scenarios.scenario import (
     BUILTIN_SCENARIOS,
+    OverrideApplicationError,
     PolicyEvent,
     PolicyShape,
     Scenario,
@@ -112,24 +113,89 @@ class TestScenario:
         )
         assert s.apply_policies({"x": 100.0}, t=1.0) == {"x": 100.0}
 
-    def test_apply_parameter_overrides_skips_missing_attribute(self) -> None:
-        class Sector:
-            name = "sector"
-
-        scenario = Scenario(
-            name="test",
-            description="test",
-            start_year=1900,
-            end_year=2100,
-            parameter_overrides={"sector.missing": 1.0},
-        )
-        sector = Sector()
-        apply_parameter_overrides(scenario, [sector])
-        assert not hasattr(sector, "missing")
-
     def test_builtin_scenarios(self) -> None:
         assert len(BUILTIN_SCENARIOS) >= 5
         for name, factory in BUILTIN_SCENARIOS.items():
             s = factory()
             assert s.name == name
             assert s.start_year < s.end_year
+
+
+class _DummySector:
+    name = "sector"
+
+    def __init__(self, value: float = 1.0) -> None:
+        self.value = value
+
+
+def _scenario(**overrides: float) -> Scenario:
+    return Scenario(
+        name="test",
+        description="test",
+        start_year=1900,
+        end_year=2100,
+        parameter_overrides=overrides,
+    )
+
+
+class TestApplyParameterOverrides:
+    def test_success_returns_report_and_mutates(self) -> None:
+        sector = _DummySector()
+        report = apply_parameter_overrides(
+            _scenario(**{"sector.value": 2.0}), [sector]
+        )
+        assert sector.value == 2.0
+        assert report.ok
+        assert report.applied == {"sector.value": 2.0}
+        assert report.missing == []
+        assert report.missing_keys == []
+
+    def test_unknown_attribute_raises_before_any_mutation(self) -> None:
+        sector = _DummySector()
+        scenario = _scenario(
+            **{"sector.value": 2.0, "sector.missing": 3.0}
+        )
+        with pytest.raises(OverrideApplicationError) as exc_info:
+            apply_parameter_overrides(scenario, [sector])
+        assert sector.value == 1.0  # strict failure is atomic
+        assert exc_info.value.scenario_name == "test"
+        assert [issue.key for issue in exc_info.value.missing] == [
+            "sector.missing"
+        ]
+        assert exc_info.value.missing[0].reason == "unknown_attribute"
+
+    def test_unknown_sector_raises(self) -> None:
+        with pytest.raises(OverrideApplicationError, match="unknown sector"):
+            apply_parameter_overrides(
+                _scenario(**{"nonexistent.value": 2.0}), [_DummySector()]
+            )
+
+    def test_malformed_key_raises(self) -> None:
+        with pytest.raises(
+            OverrideApplicationError, match="sector.attribute"
+        ):
+            apply_parameter_overrides(
+                _scenario(no_dot_key=2.0), [_DummySector()]
+            )
+
+    def test_non_strict_returns_structured_report(self) -> None:
+        sector = _DummySector()
+        scenario = _scenario(
+            **{"sector.value": 2.0, "sector.missing": 3.0}
+        )
+        report = apply_parameter_overrides(
+            scenario, [sector], strict=False
+        )
+        assert sector.value == 2.0
+        assert not report.ok
+        assert report.applied == {"sector.value": 2.0}
+        assert report.missing_keys == ["sector.missing"]
+
+    def test_resolution_errors_prevent_all_mutations(self) -> None:
+        sector = _DummySector()
+        scenario = _scenario(
+            **{"sector.missing": 1.0, "sector.value": 2.0}
+        )
+        with pytest.raises(OverrideApplicationError):
+            apply_parameter_overrides(scenario, [sector])
+        assert sector.value == 1.0

@@ -30,7 +30,6 @@ from pyworldx.core.metadata import EquationSource, ValidationStatus, WORLD7Align
 from pyworldx.core.quantities import Quantity
 from pyworldx.sectors.base import RunContext
 
-
 # ── Parameters ──────────────────────────────────────────────────────────
 
 _NUM_REGIONS = 3  # Default: Core, Periphery, Emerging
@@ -61,7 +60,7 @@ class RegionalTradeSector:
     """Regional trade and migration flows.
 
     Reads: food_per_capita, industrial_output, POP, temperature_anomaly,
-           trade_linkages (optional binary matrix)
+           debt_to_gdp (optional; only checked when a debt threshold is set)
     Writes: regional_food_per_capita, regional_industrial_output,
             migration_flows, trade_flows, energy_demand_regional_trade,
             supply_multiplier_regional_trade, lifeboating_active
@@ -77,11 +76,15 @@ class RegionalTradeSector:
         transport_loss: float = _TRANSPORT_LOSS,
         migration_sensitivity: float = _MIGRATION_SENSITIVITY,
         lifeboating_fpc_threshold: float = _LIFEBOATING_FPC_THRESHOLD,
+        debt_gdp_lifeboating_threshold: float | None = None,
     ) -> None:
         self.num_regions = num_regions
         self.transport_loss = transport_loss
         self.migration_sensitivity = migration_sensitivity
         self.lifeboating_fpc_threshold = lifeboating_fpc_threshold
+        # Optional debt/GDP trigger; None disables it (default preserves
+        # pre-existing FPC-only behavior until a scenario sets it).
+        self.debt_gdp_lifeboating_threshold = debt_gdp_lifeboating_threshold
         # Generate region names dynamically
         base_names = _REGION_NAMES[:min(num_regions, len(_REGION_NAMES))]
         self.region_names = list(base_names) + [
@@ -111,6 +114,9 @@ class RegionalTradeSector:
         ).magnitude
         temp_anomaly = inputs.get(
             "temperature_anomaly", Quantity(0.0, "deg_C_anomaly")
+        ).magnitude
+        debt_to_gdp = inputs.get(
+            "debt_to_gdp", Quantity(0.0, "dimensionless")
         ).magnitude
 
         # Distribute population across regions (simplified distribution)
@@ -216,8 +222,13 @@ class RegionalTradeSector:
             regional_pop[i] += net_migration
 
         # ── Lifeboating Detection ──────────────────────────────────────
+        debt_threshold = self.debt_gdp_lifeboating_threshold
+        debt_lifeboating = (
+            debt_threshold is not None and debt_to_gdp > debt_threshold
+        )
         lifeboating_active = np.array([
             regional_fpc[i] < self.lifeboating_fpc_threshold
+            or debt_lifeboating
             for i in range(self.num_regions)
         ])
 
@@ -283,6 +294,7 @@ class RegionalTradeSector:
             "industrial_output",
             "POP",
             "temperature_anomaly",
+            "debt_to_gdp",
         ]
 
     def declares_writes(self) -> list[str]:
@@ -316,6 +328,7 @@ class RegionalTradeSector:
                 "Trade matrix is static (not dynamically computed)",
                 "Migration uses simple attractiveness gap model",
                 "Lifeboating severs trade but not migration",
+                "No separate C_scale variable: lifeboating zeroes trade flows and sets supply_multiplier_regional_trade to 0.5",
                 "Transport losses are fixed fraction (not distance-based)",
             ],
             "free_parameters": [
@@ -323,6 +336,7 @@ class RegionalTradeSector:
                 "transport_loss",
                 "migration_sensitivity",
                 "lifeboating_fpc_threshold",
+                "debt_gdp_lifeboating_threshold",
             ],
             "conservation_groups": [],
             "observables": [

@@ -5,9 +5,11 @@ then computes availability = f(nr_fraction_remaining, demand_pressure).
 """
 from __future__ import annotations
 
-from pyworldx.sectors.resources import ResourcesSector
+import pytest
+
 from pyworldx.core.quantities import Quantity
-from tests._phase2_helpers import make_ctx, base_shared
+from pyworldx.sectors.resources import ResourcesSector
+from tests._phase2_helpers import base_shared, make_ctx
 
 
 def _compute(nr: float = 1e12, tech_metals_demand: float = 0.0) -> dict:
@@ -60,3 +62,74 @@ def test_availability_bounded_0_to_1() -> None:
         result = _compute(tech_metals_demand=demand)
         avail = result["tech_metals_availability"].magnitude
         assert 0.0 <= avail <= 1.0, f"avail={avail} out of [0,1] at demand={demand}"
+
+
+def test_fcaor_clamp_defaults_preserve_world3_values() -> None:
+    sector = ResourcesSector()
+    assert sector.fcaor_min == 0.0
+    assert sector.fcaor_max == 1.0
+    ctx = make_ctx()
+    stocks = {"NR": Quantity(0.1e12, "resource_units")}
+    out = sector.compute(0.0, stocks, base_shared(), ctx)
+    assert out["fcaor"].magnitude == pytest.approx(0.9)
+    assert out["resource_use_factor"].magnitude == pytest.approx(
+        out["fcaor"].magnitude
+    )
+
+
+def test_fcaor_clamp_limits_high_value() -> None:
+    sector = ResourcesSector(fcaor_min=0.0, fcaor_max=0.2)
+    ctx = make_ctx()
+    stocks = {"NR": Quantity(0.1e12, "resource_units")}
+    out = sector.compute(0.0, stocks, base_shared(), ctx)
+    assert out["fcaor"].magnitude == pytest.approx(0.2)
+    assert out["resource_use_factor"].magnitude == pytest.approx(0.2)
+
+
+def test_fcaor_fixed_clamp_for_decoupling() -> None:
+    sector = ResourcesSector(fcaor_min=0.05, fcaor_max=0.05)
+    ctx = make_ctx()
+    for nr in (1.0e12, 0.5e12, 0.1e12):
+        out = sector.compute(
+            0.0,
+            {"NR": Quantity(nr, "resource_units")},
+            base_shared(),
+            ctx,
+        )
+        assert out["fcaor"].magnitude == pytest.approx(0.05)
+
+
+def test_fcaor_min_clamps_low_value() -> None:
+    sector = ResourcesSector(fcaor_min=0.5, fcaor_max=1.0)
+    ctx = make_ctx()
+    stocks = {"NR": Quantity(1.0e12, "resource_units")}
+    out = sector.compute(0.0, stocks, base_shared(), ctx)
+    assert out["fcaor"].magnitude == pytest.approx(0.5)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"fcaor_min": -0.1},
+        {"fcaor_min": 1.1},
+        {"fcaor_max": -0.1},
+        {"fcaor_max": 1.1},
+        {"fcaor_min": float("nan")},
+        {"fcaor_max": float("inf")},
+        {"fcaor_min": 0.8, "fcaor_max": 0.2},
+        {"fcaor_min": "bad"},
+    ],
+)
+def test_invalid_fcaor_bounds_raise(kwargs: dict) -> None:
+    with pytest.raises(ValueError):
+        ResourcesSector(**kwargs)
+
+
+def test_fcaor_bounds_setters_validate_crossing() -> None:
+    sector = ResourcesSector(fcaor_min=0.2, fcaor_max=0.4)
+    with pytest.raises(ValueError, match="fcaor_min"):
+        sector.fcaor_min = 0.5
+    with pytest.raises(ValueError, match="fcaor_max"):
+        sector.fcaor_max = 0.1
+    assert sector.fcaor_min == pytest.approx(0.2)
+    assert sector.fcaor_max == pytest.approx(0.4)

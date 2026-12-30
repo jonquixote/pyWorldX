@@ -220,15 +220,33 @@ class TestScenarioFromPreset:
         assert "nebel_2024" in scenario.tags
 
     def test_nebel_scenario_applies_pptd_to_real_sector(self):
+        from pyworldx.sectors.agriculture import AgricultureSector
+        from pyworldx.sectors.capital import CapitalSector
         from pyworldx.sectors.pollution import PollutionSector
+        from pyworldx.sectors.resources import ResourcesSector
 
-        w3_sector = PollutionSector()
-        nebel_sector = PollutionSector()
+        w3_sectors = [
+            CapitalSector(),
+            AgricultureSector(),
+            ResourcesSector(),
+            PollutionSector(),
+        ]
+        nebel_sectors = [
+            CapitalSector(),
+            AgricultureSector(),
+            ResourcesSector(),
+            PollutionSector(),
+        ]
         apply_parameter_overrides(
-            Scenario.from_preset("world3_03"), [w3_sector]
+            Scenario.from_preset("world3_03"), w3_sectors
         )
-        apply_parameter_overrides(
-            Scenario.from_preset("nebel_2024"), [nebel_sector]
+        report = apply_parameter_overrides(
+            Scenario.from_preset("nebel_2024"), nebel_sectors
+        )
+        assert report.ok
+        w3_sector = next(s for s in w3_sectors if s.name == "pollution")
+        nebel_sector = next(
+            s for s in nebel_sectors if s.name == "pollution"
         )
         assert w3_sector.pptd == pytest.approx(20.0)
         assert nebel_sector.pptd == pytest.approx(116.38)

@@ -19,11 +19,11 @@ def test_builtin_scenarios_import() -> None:
     """Importing builtin.py covers the re-export module (100%)."""
     from pyworldx.scenarios.builtin import (  # noqa: F401
         BUILTIN_SCENARIOS,
+        agricultural_efficiency_push,
         baseline_world3,
+        capital_reallocation_to_maintenance,
         high_resource_discovery,
         pollution_control_push,
-        agricultural_efficiency_push,
-        capital_reallocation_to_maintenance,
         wiliam_high_military_drag,
     )
     assert "baseline_world3" in BUILTIN_SCENARIOS
@@ -35,29 +35,37 @@ def test_builtin_scenarios_import() -> None:
 def test_custom_policy_shape_with_fn() -> None:
     """PolicyEvent with CUSTOM shape + custom_fn applies the custom function."""
     from pyworldx.scenarios.scenario import PolicyEvent, PolicyShape
-    fn = lambda baseline, t: baseline * 2.0  # noqa: E731
+    fn = lambda baseline, t: baseline * 2.0
     event = PolicyEvent(target="x", shape=PolicyShape.CUSTOM, t_start=0.0, custom_fn=fn)
     result = event.apply(5.0, 1.0)
     assert abs(result - 10.0) < 1e-10
 
 
-# ── scenarios/scenario.py line 165 (apply_parameter_overrides skip no-dot) ──
+# ── scenarios/scenario.py (apply_parameter_overrides rejects no-dot key) ──
 
 
-def test_apply_parameter_overrides_skips_no_dot_key() -> None:
-    """apply_parameter_overrides silently skips keys without a dot."""
-    from pyworldx.scenarios.scenario import apply_parameter_overrides, Scenario
+def test_apply_parameter_overrides_rejects_no_dot_key() -> None:
+    """Malformed keys raise instead of being silently skipped."""
+    import pytest
+
+    from pyworldx.scenarios.scenario import (
+        OverrideApplicationError,
+        Scenario,
+        apply_parameter_overrides,
+    )
     from pyworldx.sectors.capital import CapitalSector
+
     s = Scenario(
         name="test",
         description="test",
         start_year=1900,
         end_year=2100,
-        parameter_overrides={"no_dot_key": 99.0},  # no dot → skip
+        parameter_overrides={"no_dot_key": 99.0},
     )
     sector = CapitalSector()
     old_val = sector.initial_ic
-    apply_parameter_overrides(s, [sector])
+    with pytest.raises(OverrideApplicationError, match="sector.attribute"):
+        apply_parameter_overrides(s, [sector])
     assert sector.initial_ic == old_val  # unchanged
 
 

@@ -13,9 +13,17 @@ Key auxiliaries: PCRUM, FCAOR, NRUF, NRFR
 
 Resource Conservation Technology (RCT) is embedded here per W3-03.
 In the base run (POLICY_YEAR=4000) it stays inert (NRUF=1).
+
+Scenario clamp: ``fcaor_min``/``fcaor_max`` bound the computed FCAOR to a
+validated subset of ``[0, 1]``. Defaults ``0.0``/``1.0`` preserve the
+unclamped World3-03 behavior; scenarios such as ``absolute_decoupling``
+may set both to a fixed value. Bounds must be finite, in ``[0, 1]``, and
+``fcaor_min <= fcaor_max``.
 """
 
 from __future__ import annotations
+
+import math
 
 from pyworldx.core.metadata import EquationSource, ValidationStatus, WORLD7Alignment
 from pyworldx.core.quantities import Quantity
@@ -47,12 +55,29 @@ _FCAOR_SWITCH_TIME = 4000   # FCAOR table switch time (inactive in base run)
 _NRUF1 = 1.0               # NR usage factor before policy year
 
 
+def _validate_fcaor_bound(name: str, value: float) -> float:
+    try:
+        bound = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(
+            f"{name} must be a finite number in [0, 1], got {value!r}"
+        ) from None
+    if not math.isfinite(bound) or not 0.0 <= bound <= 1.0:
+        raise ValueError(
+            f"{name} must be a finite number in [0, 1], got {value!r}"
+        )
+    return bound
+
+
 class ResourcesSector:
     """World3-03 Non-Renewable Resources sector.
 
     Stocks: NR (nonrenewable resource stock)
     Reads:  POP, industrial_output_per_capita
     Writes: NR, extraction_rate, nr_fraction_remaining, fcaor, nrur
+
+    ``fcaor_min``/``fcaor_max`` clamp ``fcaor`` to ``[min, max]``; both
+    default to ``0.0``/``1.0`` (no change from canonical table values).
     """
 
     name = "resources"
@@ -63,6 +88,46 @@ class ResourcesSector:
     initial_nr: float = _NRI_DEFAULT
     policy_year: float = _POLICY_YEAR
     fcaor_switch_time: float = _FCAOR_SWITCH_TIME
+
+    def __init__(
+        self,
+        fcaor_min: float = 0.0,
+        fcaor_max: float = 1.0,
+    ) -> None:
+        self._fcaor_min = 0.0
+        self._fcaor_max = 1.0
+        self.fcaor_min = fcaor_min
+        self.fcaor_max = fcaor_max
+
+    @property
+    def fcaor_min(self) -> float:
+        """Lower clamp bound for ``fcaor`` (default 0.0)."""
+        return self._fcaor_min
+
+    @fcaor_min.setter
+    def fcaor_min(self, value: float) -> None:
+        bound = _validate_fcaor_bound("fcaor_min", value)
+        if bound > self._fcaor_max:
+            raise ValueError(
+                f"fcaor_min ({bound}) must be <= fcaor_max "
+                f"({self._fcaor_max})"
+            )
+        self._fcaor_min = bound
+
+    @property
+    def fcaor_max(self) -> float:
+        """Upper clamp bound for ``fcaor`` (default 1.0)."""
+        return self._fcaor_max
+
+    @fcaor_max.setter
+    def fcaor_max(self, value: float) -> None:
+        bound = _validate_fcaor_bound("fcaor_max", value)
+        if bound < self._fcaor_min:
+            raise ValueError(
+                f"fcaor_max ({bound}) must be >= fcaor_min "
+                f"({self._fcaor_min})"
+            )
+        self._fcaor_max = bound
 
     def init_stocks(self, ctx: RunContext) -> dict[str, Quantity]:
         return {"NR": Quantity(self.initial_nr, "resource_units")}
@@ -117,6 +182,7 @@ class ResourcesSector:
             fcaor = table_lookup(nrfr, _FCAOR2_X, _FCAOR2_Y)
         else:
             fcaor = table_lookup(nrfr, _FCAOR1_X, _FCAOR1_Y)
+        fcaor = min(max(fcaor, self.fcaor_min), self.fcaor_max)
 
         # Tech metals availability: reads demand from energy_technology sector,
         # computes supply ratio using NR depletion as proxy for critical minerals.
@@ -172,7 +238,12 @@ class ResourcesSector:
                 "NRUF simplified (RCT stock not yet integrated as SMOOTH3)",
                 "FCAOR1/FCAOR2 switching implemented",
             ],
-            "free_parameters": ["initial_nr", "policy_year"],
+            "free_parameters": [
+                "initial_nr",
+                "policy_year",
+                "fcaor_min",
+                "fcaor_max",
+            ],
             "conservation_groups": ["nonrenewable_resource_mass"],
             "observables": [
                 "NR",
