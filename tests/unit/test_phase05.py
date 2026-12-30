@@ -2,7 +2,7 @@
 
 Tests cover:
   Task 1: depreciation_multiplier φ function + capital sector integration
-  Task 2: pollution PPTD default = 111.8 per Nebel 2024
+  Task 2: pollution PPTD default = 20 (World3-03); Nebel corrected override = 116.38
   Task 3: FIOAA dedup (already tested in test_investment_chain.py)
 """
 from __future__ import annotations
@@ -116,12 +116,12 @@ class TestCapitalDepreciationIntegration:
 # ── Task 2: PPTD Recalibration Tests ─────────────────────────────────
 
 class TestPPTDRecalibration:
-    """Test that PPTD defaults to 111.8 per Nebel 2024."""
+    """World3-03 defaults to PPTD=20; corrected Nebel override is 116.38."""
 
-    def test_pptd_default_is_111_8(self) -> None:
+    def test_pptd_default_is_world3_20(self) -> None:
         from pyworldx.sectors.pollution import PollutionSector
         sector = PollutionSector()
-        assert sector.pptd == pytest.approx(111.8)
+        assert sector.pptd == pytest.approx(20.0)
 
     def test_3rd_order_delay_unity_gain_in_simulation(self) -> None:
         """Simulating a constant PPGR converges to PPAPR == PPGR."""
@@ -155,18 +155,16 @@ class TestPPTDRecalibration:
 
         assert simulate(20.0) == pytest.approx(1.0e6, rel=1e-3)
 
-    def test_bounds_accommodate_default(self) -> None:
-        """Parameter bounds must contain the new default comfortably."""
+    def test_bounds_include_world3_and_nebel_values(self) -> None:
+        """Registry default is World3 20; bounds include corrected Nebel 116.38."""
         from pyworldx.calibration.parameters import build_world3_parameter_registry
         reg = build_world3_parameter_registry()
         entry = reg.lookup("pollution.pptd")
         assert entry is not None
-        assert entry.default == pytest.approx(111.8)
+        assert entry.default == pytest.approx(20.0)
         lo, hi = entry.bounds
-        assert lo <= 111.8 <= hi
-        # Default should not be at the edge — at least 10% margin from bounds
-        margin = (hi - lo) * 0.1
-        assert lo + margin < 111.8 < hi - margin
+        assert lo < entry.default < hi
+        assert lo < 116.38 < hi
 
     def test_pollution_slower_response(self) -> None:
         """Simulated response with larger PPTD rises more slowly."""

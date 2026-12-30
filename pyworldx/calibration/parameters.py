@@ -327,12 +327,12 @@ def build_world3_parameter_registry() -> ParameterRegistry:
     ))
     reg.register(ParameterEntry(
         name="pollution.pptd",
-        default=111.8,
-        bounds=(50.0, 200.0),
+        default=20.0,
+        bounds=(5.0, 200.0),
         units="years",
         sector_owner="pollution",
-        rationale="Nebel et al. 2024 recalibration (DOI: 10.1111/jiec.13442); W3-03 original was 20 years",
-        empirical_anchor="Nebel et al. 2024 (DOI: 10.1111/jiec.13442); wrld3-03.mdl",
+        rationale="World3-03 standard run PPTD=20 years (wrld3-03.mdl); Nebel et al. 2024 corrigendum recalculates 116.38 years (DOI: 10.1111/jiec.70042)",
+        empirical_anchor="wrld3-03.mdl; Nebel et al. 2024 corrigendum (DOI: 10.1111/jiec.70042)",
     ))
 
     return reg

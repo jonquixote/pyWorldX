@@ -8,19 +8,18 @@ from __future__ import annotations
 
 import numpy as np
 
-from pyworldx.presets import (
-    WORLD3_03,
-    NEBEL_2024,
-    get_preset,
-    list_presets,
-    ModelPreset,
-)
+from data_pipeline.connectors.world3_reference import World3ReferenceConnector
+from pyworldx.calibration.empirical import EmpiricalCalibrationRunner
 from pyworldx.calibration.parameters import build_world3_parameter_registry
 from pyworldx.data.bridge import CalibrationTarget, DataBridge
-from pyworldx.calibration.empirical import EmpiricalCalibrationRunner
-from data_pipeline.connectors.world3_reference import World3ReferenceConnector
+from pyworldx.presets import (
+    NEBEL_2024,
+    WORLD3_03,
+    ModelPreset,
+    get_preset,
+    list_presets,
+)
 from pyworldx.scenarios.scenario import Scenario
-
 
 # ── Helpers ──────────────────────────────────────────────────────────────
 
@@ -147,8 +146,9 @@ class TestCrossPresetComparison:
 
         # These should differ for known Nebel overrides
         assert w3_params["capital.alic"] != nebel_params["capital.alic"]
-        # pptd=111.8 is now the engine default, so both presets agree on it.
-        # Check icor instead (another Nebel recalibrated parameter):
+        # Corrected Nebel PPTD differs from the World3 default:
+        assert w3_params["pollution.pptd"] == 20.0
+        assert nebel_params["pollution.pptd"] == 116.38
         assert w3_params["capital.icor"] != nebel_params["capital.icor"]
 
     def test_presets_produce_different_trajectories(self):
@@ -208,7 +208,7 @@ class TestScenarioFromPresetIntegration:
     def test_scenario_from_nebel_has_correct_overrides(self):
         scenario = Scenario.from_preset("nebel_2024")
         assert scenario.parameter_overrides["capital.alic"] == 15.24
-        # pptd is now the engine default — not a Nebel override
+        assert scenario.parameter_overrides["pollution.pptd"] == 116.38
         assert "nebel_2024" in scenario.tags
 
     def test_scenario_extra_overrides_applied(self):

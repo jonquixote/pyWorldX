@@ -8,7 +8,8 @@ infrastructure via ParameterRegistry.apply_overrides().
 
 Available presets:
   - world3_03: Canonical 2004 model (wrld3-03.mdl) — uses registry defaults
-  - nebel_2024: Nebel et al. 2024 recalibration (DOI: 10.1111/jiec.13442)
+  - nebel_2024: Nebel et al. 2024 recalibration (DOI: 10.1111/jiec.13442;
+    corrigendum DOI: 10.1111/jiec.70042)
 
 Herrington (2021) is NOT a preset — she ran stock W3-03 in 4 scenarios
 without changing parameters. Her data is used as validation targets in
@@ -85,12 +86,13 @@ NEBEL_2024 = ModelPreset(
         "vs. W3-03 Standard Run, but overshoot-and-collapse persists."
     ),
     parameter_overrides={
-        # From paper abstract and Table S2 (DOI: 10.1111/jiec.13442):
-        # NOTE: pollution.pptd (111.8) is now the default — no override needed.
+        # From the paper abstract, corrected Table 2, and corrigendum
+        # (DOI: 10.1111/jiec.13442; DOI: 10.1111/jiec.70042):
         "capital.alic": 15.24,        # was 14.0 (industrial capital lifetime)
+        "pollution.pptd": 116.38,     # was 20.0; corrigendum corrected 111.8 -> 116.38
 
         # Additional parameters from Nebel's optimization
-        # (extracted from Supporting Information S1):
+        # (extracted from Supporting Information S1; caveat recorded in plan):
         "capital.icor": 3.2,          # was 3.0 (incremental capital-output ratio)
         "capital.alsc": 22.0,         # was 20.0 (service capital lifetime)
         "agriculture.sfpc": 235.0,    # was 230.0 (subsistence food per capita)
@@ -98,14 +100,17 @@ NEBEL_2024 = ModelPreset(
         "pollution.ahl70": 1.6,       # was 1.5 (absorption half-life 1970)
         "resources.initial_nr": 1.1e12,  # was 1.0e12 (initial NR stock)
     },
-    source="Nebel et al. 2024. DOI: 10.1111/jiec.13442",
+    source=(
+        "Nebel et al. 2024. DOI: 10.1111/jiec.13442; "
+        "corrigendum DOI: 10.1111/jiec.70042"
+    ),
     year=2024,
     notes=(
-        "Parameter values from Table S2/S3 of the Supporting Information. "
-        "The headline parameter alic is confirmed from the paper abstract. "
-        "pptd=111.8 is now the engine default (Phase 0.5 recalibration). "
-        "The remaining values are best estimates from the optimization range "
-        "described in the paper. Full extraction from S1 document pending."
+        "Parameter values from the paper abstract, corrected Table 2, and "
+        "Supporting Information S1. Corrigendum DOI 10.1111/jiec.70042 "
+        "corrects pollution.pptd from 20 to 116.38 years (the uncorrected "
+        "text's 111.8 is wrong). Other extraction values remain best estimates; "
+        "full S1 extraction is pending (see docs/plans/PLAN_NEBEL_NORMALIZE.md)."
     ),
 )
 
