@@ -8,9 +8,9 @@ Stocks: IC (industrial capital), SC (service capital), LUFD (delayed labor utili
 Flows:  IC investment/depreciation, SC investment/depreciation, LUFD delay smoothing
 
   IO   = IC · (1 - FCAOR) · CUF / ICOR        (World3-03, default)
-  IO   = A · K^α · R^β · H^γ · CUF            (Cobb-Douglas extension, Q81;
-                                               only when a human-capital
-                                               provider is installed)
+  IO   = A · K^α · R^β · H^(1-α-β) · CUF      (Cobb-Douglas, Q81; only when a
+                                               provider writes
+                                               human_capital_multiplier)
   SO   = SC * CUF / SCOR
   FIOAI = 1 - FIOAA - FIOAS - FIOAC   (residual)
 
@@ -18,26 +18,12 @@ Flows:  IC investment/depreciation, SC investment/depreciation, LUFD delay smoot
     K = IC (industrial capital stock)
     R = (1 - FCAOR)  — resource availability proxy
     H = human_capital_multiplier (0-1 index from HumanCapitalSector)
-    α = 1.00  (physical capital elasticity)
+    α = 0.25  (physical capital elasticity)
     β = 0.20  (resource/energy elasticity)
-    γ = 0.55  (human capital / skilled labor elasticity)
-    α+β+γ = 1.75 (increasing returns; see trade-off note below)
+    1-α-β = 0.55  (human capital / skilled labor elasticity)
     A = TFP constant, calibrated so IO(1900) = 6.65×10¹⁰
     resource_elasticity (β) applies only to the Cobb-Douglas branch;
     the World3-03 linear branch multiplies by (1 - FCAOR) directly.
-
-  Exponent-sum trade-off (extension only, not World3-03):
-    The Q81 prescription α=0.25, β=0.20, γ=0.55 sums to 1.0 (constant
-    returns to scale), but with endogenous human capital H declining from
-    its 0.30 baseline and capital accumulating over a 200-year horizon,
-    K^0.25 growth cannot offset 14-year depreciation and output collapses
-    (IC shrinks, population stalls below 2bn). That α=0.25 elasticity was
-    the cause. With α=1.00 and A recalibrated to preserve IO(1900), output
-    scales linearly with capital and the H/R multipliers modulate growth;
-    the cost is α+β+γ=1.75, i.e. increasing returns to scale rather than
-    the constant-returns Cobb-Douglas assumption. This design applies only
-    to the capability-gated extension and can be dropped independently of
-    the six-sector World3-03 run.
 
 Labor subsector (Phase D):
   labor_force = (P2 + P3) * LFPF
@@ -124,27 +110,19 @@ _ALSC1 = 20.0       # average life of service capital (years)
 # ── Cobb-Douglas production function parameters (Q81, Q64) ────────────
 #
 # Q = A · K^α · R^β · H^γ · CUF
-#   α = 1.00  (physical capital elasticity; see exponent-sum trade-off)
+#   α = 0.25  (physical capital elasticity)
 #   β = 0.20  (resource/energy elasticity)
-#   γ = 0.55  (human capital elasticity)
+#   γ = 0.55  (human capital elasticity, = 1 - α - β)
 #
-# α+β+γ = 1.75 (increasing returns) instead of Q81's constant-returns 1.0.
-# With α=0.25, H decay (0.30 -> ~0.07 by 2100) and 14-year capital
-# depreciation kept IC shrinking (1900 IC=2.1e11 -> 9.3e10 by 2100) and
-# six-sector+human-capital output flat below 10x the 1900 baseline.
-# Setting α=1.0 preserves linear capital accumulation while retaining the
-# Q81 H^0.55 and R^0.20 elasticities; the trade-off is super-unit scale
-# elasticity in this extension only (six-sector direct output is unchanged).
-#
-# TFP calibration (A) preserving IO(1900)=6.65e10:
+# TFP calibration (A):
 #   At 1900: K=2.1e11, R=(1-0.05)=0.95, H=0.3, CUF=1.0
-#   A = 6.65e10 / (K^1.0 · R^0.20 · H^0.55 · 1.0)
-#   A = 6.65e10 / (2.1e11 · 0.98979 · 0.51572 · 1.0)
-#   A ≈ 0.62035593
-_CD_ALPHA = 1.00     # physical capital elasticity (trade-off: α+β+γ=1.75)
+#   A = 6.65e10 / (K^0.25 · R^0.20 · H^0.55 · 1.0)
+#   A = 6.65e10 / (676.947 · 0.98979 · 0.51572 · 1.0)
+#   A ≈ 1.924445e+08
+_CD_ALPHA = 0.25     # physical capital elasticity
 _CD_BETA = 0.20      # resource/energy elasticity
-_CD_GAMMA = 0.55     # human capital elasticity
-_CD_TFP = 0.62035593  # total factor productivity, calibrated to IO(1900)=6.65e10
+_CD_GAMMA = 0.55     # human capital elasticity (1 - α - β)
+_CD_TFP = 1.924445e8  # total factor productivity, calibrated to IO(1900)=6.65e10
 _ENERGY_INTENSITY_CAPITAL = 1.5  # energy_units demanded per industrial_output_unit
 
 # Indicated service output per capita: ISOPC(IOPC)
@@ -162,9 +140,8 @@ class CapitalSector:
     When a human-capital provider sector is installed, the Cobb-Douglas
     extension is used: IO = A · K^α · R^β · H^γ · CUF, with
     K = IC, R = (1-FCAOR), H = human_capital_multiplier,
-    α=1.00, β=0.20, γ=0.55 (α+β+γ=1.75, increasing returns trade-off).
-    Mode depends on the run context capability, never on shared-state key
-    presence.
+    α=0.25, β=0.20, γ=0.55. Mode depends on the run context capability,
+    never on shared-state key presence.
 
     Stocks: IC (industrial capital), SC (service capital), LUFD
     Reads:  fcaor, POP, food_per_capita, service_output_per_capita,
@@ -453,8 +430,7 @@ class CapitalSector:
             "equation_source": EquationSource.SYNTHESIZED_FROM_PRIMARY_LITERATURE,
             "world7_alignment": WORLD7Alignment.APPROXIMATE,
             "approximations": [
-                "Cobb-Douglas IO = A·K^1.00·R^0.20·H^0.55·CUF (Q81 extension) is used only when a human-capital provider is installed",
-                "Cobb-Douglas exponents sum to 1.75 (increasing returns) rather than Q81's 1.0 so capital accumulation and H decay do not stall the full 200-year run",
+                "Cobb-Douglas IO = A·K^0.25·R^0.20·H^0.55·CUF (Q81) is an extension used only when a human-capital provider is installed",
                 "FIOAC fixed at FIOAC1=0.43; variable FIOACV after IET=4000 not implemented",
                 "R proxy: (1-FCAOR) resource availability",
             ],
