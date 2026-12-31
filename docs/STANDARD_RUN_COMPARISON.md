@@ -94,9 +94,12 @@ Commits on `fix/standard-run-remediation`:
   snapshot with the explicit six-sector `world3_03` drift snapshot and
   provenance/regeneration command.
 - `5db4f08` (PR #20 CI follow-up): fixed the locked-ruff lint failure,
-  added edge-case tests to restore branch coverage to 100%, and made the
-  Phase 2 GHG forcing identity hold for both hash-seed-dependent
-  bootstrap orderings at `t=0`.
+  added edge-case tests to restore branch coverage to 100%, and started
+  stabilizing the Phase 2 GHG forcing test across hash-seed-dependent
+  bootstrap orderings.
+- `c43cb54` (PR #20 Core Engine 3.12 follow-up): excludes the hash-seed
+  dependent `t=0` bootstrap artifact from the Phase 2 GHG forcing identity,
+  asserting the exact identity from `t>=1` and non-negativity at `t=0`.
 
 ## Standard-run comparison (final code)
 
@@ -255,22 +258,23 @@ validation and not pass/fail results.
 
 ## Final verification (L5)
 
-Re-run on 2026-12-30 after the PR #20 CI follow-up (`5db4f08`) in the
-CI-locked Poetry environment: Python 3.12.16, pytest 8.4.2, numpy 1.26.4,
-pandas 2.3.3, pydantic 2.12.5, mypy 1.20.0, ruff 0.3.7, coverage 7.18.1,
-optuna 4.8.0, SALib 1.5.1, scipy 1.17.1, plus pipeline extras (typer 0.24.1,
-pyarrow, openpyxl, duckdb, requests, python-dotenv). Earlier WS7 numbers were
-recorded on Python 3.14.4 with newer local tools; these locked-environment
-results supersede them:
+Re-run on 2026-12-30 after the PR #20 CI follow-ups (`5db4f08`,
+`c43cb54`) in the CI-locked Poetry environment: Python 3.12.16, pytest 8.4.2,
+numpy 1.26.4, pandas 2.3.3, pydantic 2.12.5, mypy 1.20.0, ruff 0.3.7,
+coverage 7.18.1, optuna 4.8.0, SALib 1.5.1, scipy 1.17.1, plus pipeline
+extras (typer 0.24.1, pyarrow, openpyxl, duckdb, requests, python-dotenv).
+Earlier WS7 numbers were recorded on Python 3.14.4 with newer local tools;
+these locked-environment results supersede them:
 
 | Command | Result |
 |---|---|
-| `.venv/bin/python -m pytest tests/ -q --ignore=tests/validation` | **1232 passed, 2 skipped, 4 warnings** (19.26s; warnings are pre-existing SALib/multiprocessing/pytest-cache warnings) |
+| `pytest tests/ -q --tb=short --ignore=tests/validation` (CI core, no extras) | **1216 passed, 10 skipped, 2 warnings** (20.46s; verified across `PYTHONHASHSEED=0..14`, plus seed 4 and 17 targeted reruns) |
+| `.venv/bin/python -m pytest tests/ -q --ignore=tests/validation` (with pipeline extras) | **1232 passed, 2 skipped, 4 warnings** (19.26s; warnings are pre-existing SALib/multiprocessing/pytest-cache warnings) |
 | `.venv/bin/python -m pytest data_pipeline/tests/ -q -m "not network"` | **558 passed, 20 deselected, 1 warning** (12.59s; warning is pre-existing `.pytest_cache` permission denied) |
 | `.venv/bin/ruff check pyworldx/ tests/ data_pipeline/` | **All checks passed** (0 errors with CI-locked ruff 0.3.7) |
 | `.venv/bin/mypy pyworldx/ --ignore-missing-imports` | **Success: no issues found in 95 source files** |
 | `.venv/bin/mypy data_pipeline/ --ignore-missing-imports` | **Success: no issues found in 106 source files** |
-| `COVERAGE_FILE=.coverage.ci .venv/bin/coverage run --branch -m pytest -q` | **1790 passed, 2 skipped, 20 deselected, 4 warnings** (69.98s) |
+| `COVERAGE_FILE=.coverage.ci .venv/bin/coverage run --branch -m pytest -q` | **1790 passed, 2 skipped, 20 deselected, 4 warnings** (re-run after `c43cb54`) |
 | `coverage json ... && python scripts/check_coverage.py ...` | **PASS** — lines/statements 100.00%, branches 100.00%, functions 96.96%, combined 100.00% (floors 99/99/96/99) |
 
 The two skipped core tests are the optional unlicensed empirical-dataset
