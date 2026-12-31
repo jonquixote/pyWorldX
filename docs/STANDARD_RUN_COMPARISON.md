@@ -1,0 +1,273 @@
+# pyWorldX standard run: why it went flat, remediation outcome, and validation caveats
+
+**Status:** remediated on branch `fix/standard-run-remediation` (base
+`0857cb4`; review base `dbca452`). Nothing has been pushed or merged.
+**Date:** 2026-12-30
+**Supersedes:** the original draft review `comparison.md` (not present in
+the repository).
+**Plan and decision log:** `docs/plans/PLAN_STANDARD_RUN_REMEDIATION.md`
+(mirrored at `/srv/agent-work/STANDARD_RUN_REMEDIATION_PLAN.md`).
+
+## Corrections to the earlier draft
+
+- **L1 — consumption share (FIOAC).** The older code treated `IET` as a
+  3-year averaging time instead of World3's year-4000 table switch. Its
+  actual consumption share on April 13 ranged **0.3827–0.5169, peaking in
+  1939**; the 0.83 table endpoint was never reached. The standard run now
+  uses constant `FIOAC1 = 0.43`; the variable post-`IET=4000` branch is not
+  implemented and is listed as an approximation.
+- **L2 — food/capita versus the approximate reference.** For the old
+  patch-01 draft, food/capita was above the approximate connector reference
+  in all 131 years 1970–2100 (1970 415.9 vs 320; 2050 300.4 vs 265; 2100
+  217.4 vs 180), not only until about 2050. After WS2 canonicalization and
+  WS3 pollution fixes, the final `world3_03` run is above reference in
+  **44 of 131 years** (1970–2010 and 2098–2100; 1970 412.7 vs 320; 2020
+  341.9 vs 375; 2050 176.6 vs 265; 2100 187.4 vs 180). The earlier
+  "above until ~2050" claim is wrong for both the old draft and the final
+  code and has been removed.
+- **L3 — yearly CSV artifact.** The previously cited
+  `standard-run-comparison.csv` was absent. It is now generated
+  deterministically at `output/standard-run-comparison.csv` by
+  `scripts/generate_standard_run_comparison.py` (see below).
+- **L4 — patch naming.** The old second patch filename said food delay while
+  its body changed the pollution delay; it also froze the wrong Nebel value
+  (111.8 instead of corrigendum 116.38). No old patch files are carried on
+  this branch. Pollution fixes are in commits `773621f` and `e6d45b4`.
+- **L5 — environment-specific test counts.** The author's failures
+  (6 failed / 10 skipped in `tests/`, data-pipeline import errors) were
+  environment gaps (missing SALib, optuna, duckdb, typer), not patch
+  properties. The reproduced patch-01 delta is +19 tests (base 1089 passed,
+  1 skipped → patch 01 1108 passed, 1 skipped in this repo environment);
+  final remediation results are recorded below with exact commands.
+- **H3 — validation labels.** Structural approximate-reference comparison is
+  now separate from empirical Nebel validation. Previous `3/7` and `4/7`
+  figures were default-sector comparisons against the approximate decadal
+  connector with an unweighted mean, not empirical Nebel proof; they are no
+  longer presented as validation results.
+- **M2 — `absolute_decoupling`.** Post-WS5 behavior is documented below;
+  `capital.resource_elasticity = 0` is bypassed by the six-sector linear
+  branch, and only implemented levers are claimed.
+
+## Cause of the flat standard run
+
+Commit `a851e12` (2026-04-16, Phase 2) replaced World3's linear output and
+land-yield equations with Cobb-Douglas forms. In a six-sector standard run
+nothing supplies human capital, energy, or phosphorus, so the frozen terms
+reduced output growth to `capital^0.25` and yield growth to input^0.20;
+depreciation overtook investment and industry stopped growing by 1960.
+
+Commit `cda7fbf` (2026-04-14) had already slowed growth by moving
+agriculture to World3's rising food expectation. It also exposed the
+consumption-share error (L1) and omitted the land-development terms (the
+0.07 social discount and the 2-year life of agricultural inputs), causing
+too little land development.
+
+## What the remediation changed
+
+Commits on `fix/standard-run-remediation`:
+
+- `b00e8e5` (WS1): output and yield modes follow installed provider
+  capabilities from `RunContext`, never raw shared-state keys;
+  `CentralRegistrar` takes explicit `has_supply_provider` and is neutral
+  without a supply provider.
+- `604afc3` (WS2): direct six-sector agriculture canonicalized (`LYMC`
+  26-point table, `MLYMC` lookup table, `PAL`/`PALT` development cost,
+  `PFR`/`FALM`, effective-yield `MPLD`/`MPAI`/`FIALD`); Cobb-Douglas yield
+  is a capability-gated extension and remaining approximations are labeled.
+- `773621f`, `e6d45b4` (WS3): pollution `DELAY3` is unity-gain
+  (`ppapr = PPDL3`, stages initialized to baseline 1900 generation
+  `8.8445e6`), agricultural generation is `AIPH * AL * FIPM * AMTI`,
+  `PPTD` is validated positive/finite, World3 default is 20 years, and the
+  corrected Nebel preset uses 116.38 years (corrigendum DOI
+  `10.1111/jiec.70042`; provenance in
+  `docs/plans/PLAN_NEBEL_NORMALIZE.md`).
+- `c01c479` (WS4): structural validation (approximate decadal reference, no
+  pass/fail bounds) separated from empirical Nebel validation (all eight
+  required series, paper weights, weighted NRMSD, explicit
+  `insufficient_data` when missing); stale tracked
+  `validation_report_nebel2023.md` deleted.
+- `20ca2f1` (WS5): strict scenario override resolution with structured
+  errors and explicit `strict=False`; validated `ResourcesSector` FCAOR
+  clamp; unsupported scenario levers recorded in `pending_levers`.
+- `cd5d448` (WS6): restored weakened assertions, added independent
+  standard-run/canonical-equation/cross-coupling tests, replaced the stale
+  snapshot with the explicit six-sector `world3_03` drift snapshot and
+  provenance/regeneration command.
+
+## Standard-run comparison (final code)
+
+Historical columns are labeled context only and were reproduced from the
+pre-remediation snapshots used in the review; they are not targets. Final
+`world3_03` and `nebel_2024` columns run the explicit six-sector presets
+with `PPTD` 20 and 116.38 years respectively. The reference column is the
+repo's approximate decadal `World3ReferenceConnector` (not empirical data;
+not produced by running Vensim).
+
+| Metric | April 13 (historical) | main `dbca452` (historical) | old 01 draft (111.8y, historical) | old 01+02 draft (20y, historical) | Final `world3_03` | `nebel_2024` preset | W3-03 approximate reference |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Population 1970 (bn) | 3.81 | 1.96 | 3.93 | 3.84 | 3.90 | 3.94 | 3.70 |
+| Population 2020 (bn) | 7.95 | 2.05 | 8.59 | 7.30 | 7.80 | 8.49 | 7.48 |
+| Population peak (bn) | 8.28 @2028 | 2.12 @2100 | 9.31 @2036 | 7.87 @2037 | 8.12 @2030 | 9.51 @2039 | 7.82 @2030 |
+| Population 2100 (bn) | 2.86 | 2.12 | 4.64 | 3.85 | 3.27 | 4.25 | 4.10 |
+| Industrial output 1970 (tn) | 0.61 | 0.07 | 0.72 | 0.69 | 0.72 | 0.72 | 0.55 |
+| Industrial output peak (tn) | 3.21 @2023 | 0.07 @1960 | 2.96 @2021 | 2.27 @2025 | 2.50 @2020 | 3.05 @2024 | 2.20 @2030 |
+| Resources left 2100 | 12% | 94% | 13% | 18% | 17.5% | 13.7% | 3% |
+| Pollution index 2020 | 6.4 | 0.1 | 0.3 | 6.1 | 6.33 | 0.83 | 13.5 |
+| Food/capita 1970 | 394.7 | 223.2 | 415.9 | 382.9 | 412.7 | 416.7 | 320 |
+| Food/capita 2020 | 281.0 | 218.3 | 520.4 | 311.3 | 341.9 | 478.1 | 375 |
+| Food/capita 2050 | 182.2 | 217.5 | 300.4 | 227.2 | 176.6 | 305.3 | 265 |
+| Food/capita 2100 | 181.6 | 216.9 | 217.4 | 176.8 | 187.4 | 152.0 | 180 |
+
+### Yearly comparison artifact (L3)
+
+`output/standard-run-comparison.csv` (201 annual rows, 1900–2100; 27
+columns: year, `world3_03` and `nebel_2024` engine trajectories, and
+interpolated approximate reference) is generated deterministically by:
+
+```bash
+PYTHONHASHSEED=0 .venv/bin/python scripts/generate_standard_run_comparison.py \
+    --output output/standard-run-comparison.csv
+```
+
+SHA-256 of the committed file generated in this environment:
+`5d1c7f29a3abc929570fe102988d98221fb010df7a6977728a9e19faa18179b4`.
+Running the command twice produced byte-identical files. The unit test
+`tests/unit/test_standard_run_comparison_artifact.py` regenerates to
+`tmp_path` and checks schema/values against the committed CSV.
+
+Legacy `output/w3_03_trajectories.csv`, `output/nebel_2024_trajectories.csv`
+and the `output/*.png` files were committed earlier (`fc56e06`), predate
+this remediation, and were not regenerated by this work.
+
+## `absolute_decoupling` (M2, post-WS5 verified behavior)
+
+- Implemented: `capital.resource_elasticity = 0` (Cobb-Douglas branch
+  only; no effect in the six-sector linear standard run), validated
+  `resources.fcaor_min = resources.fcaor_max = 0.05` clamp, and anchored
+  policy ramps for `supply_multiplier_fossil` (1→0) and
+  `supply_multiplier_sustainable` (1→3) over 200 years as an energy-supply
+  stress proxy.
+- Verified on the six-sector run: `fcaor` stays clamped at 0.05 while the
+  baseline rises to about 0.750; trajectories differ materially (maximum
+  industrial-output difference > 1e11), with the baseline nonlinear resource
+  feedback removed.
+- Pending/not implemented: `TNDS=0` for R&D, 100% phosphorus recycling, and
+  an energy-ceiling toggle. They are recorded in `pending_levers` and are
+  not claimed as active. This is a null-hypothesis stress test, not a
+  thermodynamic proof.
+
+## Validation results (H3)
+
+### Structural approximate-reference comparison
+
+`validate_structural_world3` compares six-sector runs with the approximate
+decadal connector and emits no pass/fail status. Final per-variable NRMSDs:
+
+| Variable | Method | `world3_03` | `nebel_2024` |
+|---|---|---:|---:|
+| population | direct | 0.0931 | 0.2027 |
+| industrial_output | change_rate | 2.0038 | 2.1666 |
+| food_per_capita | change_rate | 7.7456 | 5.0179 |
+| nr_fraction_remaining | change_rate | 0.6569 | 0.6258 |
+| pollution_index | change_rate | 1.0352 | 1.6921 |
+| life_expectancy | direct | 0.2782 | 0.1792 |
+| human_welfare_index | direct | 0.2109 | 0.1692 |
+| ecological_footprint | direct | 14.1067 | 15.6195 |
+| mean (unweighted, structural only) | — | 3.2663 | 3.2091 |
+
+The ecological footprint reference scale is roughly 11–16× below the model
+scale (EF is ~5.4 at 1900), and other structural gaps (earlier food peak,
+higher remaining resources) remain visible rather than tuned away. These
+are approximate decadal structural comparisons, **not** empirical Nebel
+validation and not pass/fail results.
+
+### Empirical Nebel et al. (2024) validation
+
+- The empirical API requires all eight variables (population, industrial
+  output, food/capita, pollution, nonrenewable resources,
+  `service_per_capita`, human welfare/HDI, and ecological footprint) with
+  paper weights (population 1.0; industrial output, pollution,
+  nonrenewable resources, service 0.5; food, HWI, EF 0.7) and weighted
+  NRMSD. Default window is 1970–2020 inclusive; the paper's protocol
+  smooths five series in both directions and uses change-rate NRMSD for
+  industrial output, food, pollution, resources, and service.
+- `NEBEL_2023_REPRODUCTION_TARGETS` are Recalibration23 values reported in
+  Table 1 (reproduction targets, not universal pass/fail bounds). Missing
+  series produce explicit `insufficient_data` and `overall_passed=False`;
+  an empty dataset never passes.
+- The repository does not vendor unlicensed empirical series. The official
+  publisher SI provides empirical population and HWI only (plus model
+  trajectories); the full eight-variable empirical dataset (including
+  empirical `service_per_capita`) is not present, so no empirical
+  validation pass/fail claim is made here. The optional full-external-data
+  integration test is skipped for this reason; synthetic complete/missing
+  weighting semantics are covered by unit tests.
+
+## Remaining approximations, preset caveats, and open 16-sector collapse
+
+- **Agriculture direct-mode approximations** (`pyworldx/sectors/agriculture.py`):
+  `CAI` stores smoothed agricultural inputs (canonical `AI`) with a 1900
+  equilibrium estimate; land fertility degradation/regeneration uses
+  simplified terms rather than full `LFDR`/`LFRT`; urban-industrial land uses
+  a capped per-capita flow rather than the canonical `UIL`/`UILPC` chain;
+  `PYEAR` table switching, non-unit `LYF`, and non-standard
+  `FIOAA2`/`IFPC2`/`LYMAP2`/`LLMY2`/`ALAI2` branches are not implemented;
+  CD mode uses the canonical `MLYMC` lookup table as an approximation to a
+  derivative.
+- **Capital/pollution approximations:** post-`IET=4000` variable FIOAC is not
+  implemented (constant 0.43); pollution uses `PPGF=1.0`, `NRUR` as the
+  industrial generation proxy, and a technology divisor extension. A deeper
+  `PPOL70`/`AHL`/`PPGF` audit was deferred rather than tuned to old outputs
+  (`EXP-3` in the plan).
+- **Nebel preset extraction caveat:** `nebel_2024` applies the paper/
+  corrigendum corrected value `pollution.pptd=116.38` plus a documented
+  subset of best-estimate overrides; full Table 2/SI extraction of every
+  recalibrated parameter remains pending (`docs/plans/PLAN_NEBEL_NORMALIZE.md`).
+- **16-sector stack remains collapsed and open (WS8/E6, not fixed).**
+  `tests/_phase2_helpers.make_phase2_sectors()` still shows food/food per
+  capita reaching zero in 1916, population falling from 1.6e9 to ~7.1e4 by
+  2100, ESP crossing below zero in 1914 (`-0.0394`), and a
+  `Balance auditor: 1200 FAIL results` warning. Diagnostics attribute the
+  collapse primarily to `EcosystemServicesSector` ESP collapse, not
+  warming: initial land-use degradation
+  `(PAL - AL)/PAL * 0.1 = (1 - 0.9/6.0)*0.1 = 0.085/yr` plus pollution
+  degradation (~0.00018/yr) exceeds maximum logistic regeneration
+  `r0/4 = 0.0125/yr`, driving ESP to zero; the food multiplier then goes to
+  zero, and escalating TNDS_AES drains finance/industry. Temperature peaks
+  at ~1.04°C in 1913 (1.04–1.10°C across hash-seed bootstrap orderings),
+  below the 2°C heat-shock threshold, and `heat_shock_multiplier` stays 1.0;
+  phosphorus availability and SOC resilience remain 1.0. The earlier draft's
+  "3.8°C by 1902 and 8.4°C by 1904" does not reproduce on this branch.
+  No safe small fix was adopted; changing ecosystem sensitivity constants
+  without an independent basis would be tuning. Six-sector results do not
+  include this Phase 2 ecosystem sector. Phase 2 tests therefore assert
+  coupling identities and finite/bounded invariants only, with the collapse
+  disclosed in their docstrings.
+- **Snapshot policy:** `tests/integration/fixtures/world3_03_standard_run_snapshot.npz`
+  is a drift detector for the explicit six-sector `world3_03` preset (not
+  correctness or validation), with provenance/regeneration command in
+  `tests/integration/test_regression_baselines.py`; 1.5% relative-RMS drift
+  tolerance over 67 keys × 201 points. No test writes tracked files.
+
+## Final verification (L5)
+
+Run from `/srv/agent-work/pyWorldX` on 2026-12-30 with `.venv/bin/python`
+(Python 3.14.4, pytest 9.2.0, numpy 2.5.5, pandas 2.3.3, mypy 2.4.1,
+ruff 0.17.7; optional optuna 4.9.0, SALib 1.6.0, duckdb 1.5.6, typer 0.24.2,
+pyarrow 23.0.1, openpyxl 3.1.5 are installed; `scipy 1.18.1` is also present
+but undeclared and unused by this remediation):
+
+| Command | Result |
+|---|---|
+| `.venv/bin/python -m pytest tests/ -q` | **1225 passed, 2 skipped, 1 warning** (19.68s; warning is pre-existing `.pytest_cache` permission denied) |
+| `.venv/bin/python -m pytest data_pipeline/tests/ -q -m "not network"` | **558 passed, 20 deselected, 3 warnings** (16.42s; warnings from typer deprecation and `.pytest_cache` permissions) |
+| `.venv/bin/ruff check pyworldx/ tests/ data_pipeline/` | **416 errors** in pre-existing unmodified files (419 at WS6; 3 pre-existing `UP045` findings in `data_pipeline/transforms/nebcal_transform.py` were fixed while updating its stale citation; 0 in WS1–WS7 changed/new files; remaining repo-wide findings left untouched) |
+| `.venv/bin/mypy pyworldx/ --ignore-missing-imports` | **Success: no issues found in 95 source files** |
+| `.venv/bin/mypy data_pipeline/ --ignore-missing-imports` | **Success: no issues found in 106 source files** |
+
+The two skipped core tests are the optional unlicensed empirical-dataset
+integration test and the pre-existing Sobol zero-variance seed skip; there
+are no failures. The author's environment-specific failures were not
+reproduced here because the optional dependencies above are installed; CI
+targets Python 3.11/3.12, so this local 3.14.4 result is recorded rather
+than substituted for CI.

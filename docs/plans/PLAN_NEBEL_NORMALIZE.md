@@ -174,9 +174,11 @@ raw URLs. No repository code changed.
   `ppgf1` 1.53, `lfpf` 1.02, `alln` 1351.2, `palt` 4.22e9, `imti`
   11.06, `imef` 0.11, `pl` 0.104, `frpm` 0.0207, `faipm` 0.000944,
   `sd` 0.0605, `mtfn` 9.45, `amti` 0.77, `sad` 13.38, `fspd` 0.61,
-  `uildt` 0.53). `pollution.py`/presets still default `pptd=111.8`
-  (uncorrected text); corrected value is 116.38. Recorded as separate
-  follow-up; this plan does not touch engine presets.
+  `uildt` 0.53). At the time of that review, `pollution.py`/presets still
+  defaulted `pptd=111.8` (uncorrected text); corrected value is 116.38.
+  **Remediated later** in commits `773621f`/`e6d45b4`: World3 default is 20
+  and `nebel_2024` applies 116.38 (see `docs/STANDARD_RUN_COMPARISON.md` and
+  `docs/plans/PLAN_STANDARD_RUN_REMEDIATION.md`).
 
 ### 3. What exists (inventoried)
 
