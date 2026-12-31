@@ -20,7 +20,6 @@ from pyworldx.sectors.pollution import PollutionSector
 from pyworldx.sectors.population import PopulationSector
 from pyworldx.sectors.resources import ResourcesSector
 
-
 # ── Individual sector tests ──────────────────────────────────────────
 
 class TestPopulationSector:
@@ -327,8 +326,7 @@ class TestWorld3Integration:
         sectors = self._make_sectors()
         result = Engine(sectors=sectors, t_end=200.0).run()
         pop = result.trajectories["POP"]
-        # Cobb-Douglas production constrains growth; expect at least 20%
-        assert np.max(pop) > pop[0] * 1.2  # at least 20% growth at peak
+        assert np.max(pop) > pop[0] * 1.5  # at least 50% growth at peak
 
     def test_resources_deplete(self) -> None:
         """Non-renewable resources should deplete over the simulation."""
@@ -338,13 +336,12 @@ class TestWorld3Integration:
         assert nr[-1] < nr[0] * 0.95  # at least 5% depletion
 
     def test_pollution_rises(self) -> None:
-        """Pollution should remain positive and not collapse."""
+        """Persistent pollution should rise substantially over the run."""
         sectors = self._make_sectors()
         result = Engine(sectors=sectors, t_end=200.0).run()
         ppol = result.trajectories["PPOL"]
-        # With Cobb-Douglas, IO growth is more constrained; pollution
-        # may not spike as in the linear model. Verify it stays positive.
         assert np.all(ppol > 0), "Pollution should remain positive"
+        assert np.max(ppol) > ppol[0] * 1.5  # pollution rises
 
     def test_industrial_output_exists(self) -> None:
         """Industrial output should be recorded and positive."""
