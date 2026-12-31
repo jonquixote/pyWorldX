@@ -146,6 +146,23 @@ class TestPartialProviderCompositions:
         result = _run(sectors, t_end=60.0)
         assert len(result.time_index) == 61
 
+    def test_six_plus_human_capital_full_run_grows_and_peaks(self) -> None:
+        """200-year human-capital run must grow and peak before 2100.
+
+        Regression for the flat CD trajectory: with α+β+γ = 1 and
+        α = 0.25, capital accumulation stalled and H decay pulled output
+        down. The extension must still support a full standard-run horizon.
+        """
+        result = _run(_six_sectors() + [HumanCapitalSector()], t_end=200.0)
+        pop = np.asarray(result.trajectories["POP"])
+        io = np.asarray(result.trajectories["industrial_output"])
+
+        assert np.max(pop) > 4.0e9
+        assert np.max(io) >= 10.0 * io[0]
+        peak_idx = int(np.argmax(pop))
+        assert 0 < peak_idx < len(pop) - 1
+        assert pop[-1] < pop[peak_idx]
+
     def test_six_plus_phosphorus_only_enables_phosphorus(self) -> None:
         sectors = _six_sectors() + [PhosphorusSector()]
         caps = detect_capabilities(sectors)
