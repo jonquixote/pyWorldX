@@ -31,13 +31,14 @@ Labor subsector (Phase D):
   LUF = jobs / labor_force
   CUF = CUF_Table(LUFD)
 
-Key W3-03 corrections:
+Key W3-03 corrections and approximations:
   - ALIC1 = 14 years  ->  depreciation = 1/14
-  - IO includes (1-FCAOR) resource cost feedback via Cobb-Douglas R input
+  - Default IO = IC * (1 - FCAOR) * CUF / ICOR; only the capability-gated
+    Cobb-Douglas extension applies R^beta with R = (1 - FCAOR)
   - FIOAS table corrected to W3-03 values
   - FIOAI is a residual, not a separate table
-  - FIOAC (consumption fraction) is the constant FIOAC1 = 0.43 until the
-    industrial equilibrium switch time (IET = 4000 in the standard run)
+  - FIOAC (consumption fraction) is the constant FIOAC1 = 0.43; the
+    variable post-IET=4000 branch is not implemented (standard-run approximation)
 """
 
 from __future__ import annotations

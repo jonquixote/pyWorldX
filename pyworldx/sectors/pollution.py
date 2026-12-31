@@ -22,7 +22,8 @@ lags, each with time constant PPTD/3. The output is the third stage itself
 PPTD. Stages are initialized to the baseline 1900 generation rate so a
 constant baseline forcing does not create an artificial startup ramp.
 World3-03 uses PPTD = 20 years; the corrected Nebel et al. (2024)
-recalibration uses PPTD = 116.38 years (corrigendum DOI 10.1111/jiec.70042).
+recalibration uses PPTD = 116.38 years (corrigendum DOI 10.1111/jiec.70042;
+provenance and extraction caveats in ``docs/plans/PLAN_NEBEL_NORMALIZE.md``).
 """
 
 from __future__ import annotations

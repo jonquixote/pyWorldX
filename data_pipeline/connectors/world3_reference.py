@@ -12,7 +12,8 @@ and Herrington (2021) Figure 2 digitization.
 Use these only for approximate structural shape comparisons in the
 Standard Run scenario (POLICY_YEAR=4000). For empirical validation use
 ``pyworldx.validation.world3_reference.validate_empirical_nebel`` with
-caller-supplied empirical series.
+caller-supplied empirical series. See ``docs/STANDARD_RUN_COMPARISON.md``
+for the remediated standard-run report and its validation caveats.
 """
 
 from __future__ import annotations

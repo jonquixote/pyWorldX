@@ -15,6 +15,11 @@ Herrington (2021) is NOT a preset — she ran stock W3-03 in 4 scenarios
 without changing parameters. Figure 2 digitization informs the approximate
 structural reference in World3ReferenceConnector; that reference is not
 empirical Nebel validation data.
+
+Corrigendum and extraction caveats:
+``docs/plans/PLAN_NEBEL_NORMALIZE.md`` (Nebel et al. 2024 corrigendum DOI
+10.1111/jiec.70042 corrected ``pollution.pptd`` to 116.38 years, not the
+uncorrected text's 111.8).
 """
 
 from __future__ import annotations
@@ -90,7 +95,7 @@ NEBEL_2024 = ModelPreset(
         # From the paper abstract, corrected Table 2, and corrigendum
         # (DOI: 10.1111/jiec.13442; DOI: 10.1111/jiec.70042):
         "capital.alic": 15.24,        # was 14.0 (industrial capital lifetime)
-        "pollution.pptd": 116.38,     # was 20.0; corrigendum corrected 111.8 -> 116.38
+        "pollution.pptd": 116.38,     # W3-03 default 20.0; corrigendum corrected uncorrected 111.8 -> 116.38
 
         # Additional parameters from Nebel's optimization
         # (extracted from Supporting Information S1; caveat recorded in plan):

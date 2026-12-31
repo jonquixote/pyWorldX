@@ -24,6 +24,9 @@ also applies two-direction smoothing to industrial output, food, pollution,
 resource and service series before scoring; callers should pass series
 prepared according to that protocol (the article does not fully specify the
 filter parameters, and raw empirical series are not bundled here).
+
+See ``docs/STANDARD_RUN_COMPARISON.md`` for the final remediation report and
+``docs/plans/PLAN_NEBEL_NORMALIZE.md`` for the corrigendum provenance.
 """
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-"""NRMSD calibration metrics (Section 9.1).
+"""NRMSD calibration metrics following Nebel et al. (2024) Eqs. 1–2.
 
 Three formulations:
 - nrmsd_direct: mean-normalized RMSD for level-compared variables
@@ -104,7 +104,7 @@ def weighted_nrmsd(
 
 @dataclass
 class CrossValidationConfig:
-    """Train/validate split configuration (Section 9.4)."""
+    """Train/validate split configuration."""
 
     train_start: int = 1970
     train_end: int = 2010
