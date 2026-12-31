@@ -104,7 +104,7 @@ def test_canonical_agriculture_tables_match_world3_lookup_values() -> None:
         720.0, 760.0, 800.0, 840.0, 880.0, 920.0, 960.0, 1000.0,
     )
     assert _LYMC_Y == (
-        1.0, 3.0, 3.8, 4.4, 4.9, 5.4, 5.7, 6.0, 6.3, 6.6, 6.9, 7.2,
+        1.0, 3.0, 4.5, 5.0, 5.3, 5.6, 5.9, 6.1, 6.35, 6.6, 6.9, 7.2,
         7.4, 7.6, 7.8, 8.0, 8.2, 8.4, 8.6, 8.8, 9.0, 9.2, 9.4, 9.6,
         9.8, 10.0,
     )
@@ -116,7 +116,7 @@ def test_canonical_agriculture_tables_match_world3_lookup_values() -> None:
         0.075, 0.03, 0.015, 0.011, 0.009, 0.008, 0.007, 0.006,
         0.005, 0.005, 0.005, 0.005, 0.005, 0.005, 0.005, 0.005,
     )
-    assert table_lookup(80.0, _LYMC_X, _LYMC_Y) == pytest.approx(3.8)
+    assert table_lookup(80.0, _LYMC_X, _LYMC_Y) == pytest.approx(4.5)
     assert table_lookup(100.0, _MLYMC_X, _MLYMC_Y) == pytest.approx(0.013)
     assert _DCPH_X[0] == 0.0 and _DCPH_Y[0] == pytest.approx(100000.0)
     assert _FALM_X[0] == 0.0 and _FALM_Y[-1] == pytest.approx(0.10)

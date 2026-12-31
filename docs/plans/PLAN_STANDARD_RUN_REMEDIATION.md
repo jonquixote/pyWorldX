@@ -234,7 +234,7 @@ Implement every fix recommended by the independent review of the pyWorldX flat-s
 
 **Baseline implementation (in `pyworldx/sectors/agriculture.py`, with tests)**
 
-1. Replace `_LYMC_Y` with canonical 26-point values from World3-03/PyWorld3 (`functions_table_world3.json`). Critical corrections include `AIPH=80/120/160/200` -> `3.8/4.4/4.9/5.4` (current gives `4.5/5.0/5.3/5.6`); preserve `0 -> 1.0`, `40 -> 3.0`, `1000 -> 10.0`.
+1. Replace `_LYMC_Y` with canonical 26-point values from World3-03 (`wrld3-03.mdl`, `LYMCT#102.1`). **Corrected 2026-12-30 after opening the source file:** the reviewed baseline text inverted this comparison. The `.mdl` source gives `AIPH=80/120/160/200/240/280/320` -> `4.5/5.0/5.3/5.6/5.9/6.1/6.35` (not `3.8/4.4/4.9/5.4/5.7/6.0/6.3`, which are PyWorld3 `functions_table_world3.json` values); preserve `0 -> 1.0`, `40 -> 3.0`, `1000 -> 10.0`. `_MLYMC_Y` matches `MLYMCT#111.1`.
 2. Add canonical `MLYMC` lookup table (`0..600`; values from source at 40-year breakpoints) instead of numerical derivative `(LYMC(aiph+1)-LYMC(aiph))`. For values above table range rely on documented `table_lookup` clamping; add boundary tests.
 3. Add the canonical `PAL` stock and `PALT` constant:
    - initial `PAL = 2.3e9`, `PALT = 3.2e9` (keep `potential_arable_land` semantics clear; avoid conflating the two values).
@@ -480,6 +480,14 @@ Run extra ideas only in addition to the baseline gates, with a timebox and rever
 - Commands/metrics: full `pytest tests` 1134 passed, 1 skipped, 1 xfailed; six-sector trajectory values recorded in §2 WS2 record (POP peaks 9.010bn @2036, IO peaks 2.768tn @2022, PAL declines to 520.9m @2100).
 - Tests/regressions: 15 canonical tests added in `tests/unit/test_agriculture_canonical.py`; 2 stale tests updated in `tests/unit/test_investment_chain.py`; pre-existing 1200 balance-auditor FAILs unchanged.
 - Decision: ADOPT — direct-mode canonicalization retained; CD extension uses canonical MLYMC approximation and remaining LFDR/LFRT, urban land, CAI init, and branch-scope exceptions are labeled.
+
+### EXP-7: Verify LYMC/MLYMC against `wrld3-03.mdl` source (2026-12-30)
+
+- Hypothesis: the WS2 `LYMC` interior table values may have come from PyWorld3's `functions_table_world3.json` rather than the `wrld3-03.mdl` source linked from `data_pipeline/connectors/world3_reference.py`.
+- Source checked: `wrld3-03.mdl` (Vensim WRLD3-03 sample, 2005) `land yield multiplier from capital table` (`LYMCT#102.1`, `LYMC#102`) gives `(0,1),(40,3),(80,4.5),(120,5),(160,5.3),(200,5.6),(240,5.9),(280,6.1),(320,6.35),(360,6.6),(400,6.9),(440,7.2),(480,7.4),(520,7.6),(560,7.8),(600,8),(640,8.2),(680,8.4),(720,8.6),(760,8.8),(800,9),(840,9.2),(880,9.4),(920,9.6),(960,9.8),(1000,10)`. `marginal land yield multiplier from capital table` (`MLYMCT#111.1`, `MLYMC#111`) gives `(0,0.075),(40,0.03),(80,0.015),(120,0.011),(160,0.009),(200,0.008),(240,0.007),(280,0.006),(320..600,0.005)`, matching `_MLYMC_Y` unchanged.
+- Change: `_LYMC_Y` interior values 80–320 updated from `3.8/4.4/4.9/5.4/5.7/6.0/6.3` to the `.mdl` values; two unit test pins updated; drift snapshot and comparison CSV regenerated.
+- Metrics after correction: six-sector `world3_03` POP 2020 8.13bn, peak 8.41bn @2028, 2100 3.18bn; IO 1970 0.719tn, 2020 2.660tn, peak 2.67tn @2018; FPC 2020 368.4, 2050 178.8, 2100 191.8; structural mean NRMSD 3.3805.
+- Decision: ADOPT — source table takes precedence; no constants tuned to recover pre-correction trajectories; CD branch and remaining approximations unchanged.
 
 ### Experiment decisions for E1/E4/E5/E7 (2026-12-29/30)
 

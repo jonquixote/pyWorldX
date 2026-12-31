@@ -1,10 +1,9 @@
 """World3-03 Agriculture sector with optional Cobb-Douglas yield function.
 
-Direct-mode tables and equations are reconstructed from wrld3-03.mdl /
-PyWorld3 (``functions_table_world3.json``). Phase 2 adds an optional
-Cobb-Douglas land-yield extension (Q71, Q84), gated on installed
-energy-supply or phosphorus-provider sectors; it is not part of the
-World3-03 standard run.
+Direct-mode tables and equations are reconstructed from wrld3-03.mdl
+(Vensim, September 29 2005). Phase 2 adds an optional Cobb-Douglas
+land-yield extension (Q71, Q84), gated on installed energy-supply or
+phosphorus-provider sectors; it is not part of the World3-03 standard run.
 
 Stocks: AL (arable land), LFERT (land fertility),
         PAL (undeveloped potentially arable land),
@@ -60,21 +59,22 @@ from pyworldx.sectors.table_functions import table_lookup
 # ── W3-03 canonical tables ────────────────────────────────────────────
 
 # Land yield multiplier from capital: LYMC(AIPH)
-# MDL: LYMC#104  X = agricultural input per hectare ($/ha/yr)
-# Full 26-point table from wrld3-03.mdl / functions_table_world3.json
+# Source: wrld3-03.mdl, land yield multiplier from capital table
+# (LYMCT#102.1; LYMC#102). X = agricultural input per hectare ($/ha/yr).
 _LYMC_X = (
     0.0, 40.0, 80.0, 120.0, 160.0, 200.0, 240.0, 280.0, 320.0, 360.0,
     400.0, 440.0, 480.0, 520.0, 560.0, 600.0, 640.0, 680.0, 720.0, 760.0,
     800.0, 840.0, 880.0, 920.0, 960.0, 1000.0,
 )
 _LYMC_Y = (
-    1.0, 3.0, 3.8, 4.4, 4.9, 5.4, 5.7, 6.0, 6.3, 6.6,
+    1.0, 3.0, 4.5, 5.0, 5.3, 5.6, 5.9, 6.1, 6.35, 6.6,
     6.9, 7.2, 7.4, 7.6, 7.8, 8.0, 8.2, 8.4, 8.6, 8.8,
     9.0, 9.2, 9.4, 9.6, 9.8, 10.0,
 )
 
 # Marginal land yield multiplier from capital: MLYMC(AIPH)
-# MDL: MLYMC#105 X = agricultural input per hectare ($/ha/yr)
+# Source: wrld3-03.mdl, marginal land yield multiplier from capital table
+# (MLYMCT#111.1; MLYMC#111). X = agricultural input per hectare ($/ha/yr).
 _MLYMC_X = (
     0.0, 40.0, 80.0, 120.0, 160.0, 200.0, 240.0, 280.0,
     320.0, 360.0, 400.0, 440.0, 480.0, 520.0, 560.0, 600.0,

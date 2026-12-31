@@ -20,11 +20,12 @@ the repository).
   patch-01 draft, food/capita was above the approximate connector reference
   in all 131 years 1970–2100 (1970 415.9 vs 320; 2050 300.4 vs 265; 2100
   217.4 vs 180), not only until about 2050. After WS2 canonicalization and
-  WS3 pollution fixes, the final `world3_03` run is above reference in
-  **44 of 131 years** (1970–2010 and 2098–2100; 1970 412.7 vs 320; 2020
-  341.9 vs 375; 2050 176.6 vs 265; 2100 187.4 vs 180). The earlier
-  "above until ~2050" claim is wrong for both the old draft and the final
-  code and has been removed.
+  WS3 pollution fixes, and after correcting the `LYMC` table from the
+  `wrld3-03.mdl` source table (see below), the final `world3_03` run is
+  above reference in **54 of 131 years** (1970–2018 and 2096–2100; 1970
+  412.9 vs 320; 2020 368.4 vs 375; 2050 178.8 vs 265; 2100 191.8 vs 180).
+  The earlier "above until ~2050" claim is wrong for both the old draft and
+  the final code and has been removed.
 - **L3 — yearly CSV artifact.** The previously cited
   `standard-run-comparison.csv` was absent. It is now generated
   deterministically at `output/standard-run-comparison.csv` by
@@ -74,6 +75,14 @@ Commits on `fix/standard-run-remediation`:
   26-point table, `MLYMC` lookup table, `PAL`/`PALT` development cost,
   `PFR`/`FALM`, effective-yield `MPLD`/`MPAI`/`FIALD`); Cobb-Douglas yield
   is a capability-gated extension and remaining approximations are labeled.
+- Follow-up agriculture table correction: `wrld3-03.mdl` `LYMCT#102.1`
+  gives `(80,4.5),(120,5),(160,5.3),(200,5.6),(240,5.9),(280,6.1),(320,6.35)`;
+  the WS2 commit had used PyWorld3's `functions_table_world3.json`
+  values (`3.8/4.4/4.9/5.4/5.7/6.0/6.3`). `_LYMC_Y` now follows the
+  `wrld3-03.mdl` table; `_MLYMC_Y` was verified against `MLYMCT#111.1` and
+  is unchanged (`0.075, 0.03, 0.015, 0.011, 0.009, 0.008, 0.007, 0.006`,
+  then `0.005` through 600). Tests, the drift snapshot, and the comparison
+  CSV were regenerated.
 - `773621f`, `e6d45b4` (WS3): pollution `DELAY3` is unity-gain
   (`ppapr = PPDL3`, stages initialized to baseline 1900 generation
   `8.8445e6`), agricultural generation is `AIPH * AL * FIPM * AMTI`,
@@ -113,17 +122,17 @@ not produced by running Vensim).
 | Metric | April 13 (historical) | main `dbca452` (historical) | old 01 draft (111.8y, historical) | old 01+02 draft (20y, historical) | Final `world3_03` | `nebel_2024` preset | W3-03 approximate reference |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | Population 1970 (bn) | 3.81 | 1.96 | 3.93 | 3.84 | 3.90 | 3.94 | 3.70 |
-| Population 2020 (bn) | 7.95 | 2.05 | 8.59 | 7.30 | 7.80 | 8.49 | 7.48 |
-| Population peak (bn) | 8.28 @2028 | 2.12 @2100 | 9.31 @2036 | 7.87 @2037 | 8.12 @2030 | 9.51 @2039 | 7.82 @2030 |
-| Population 2100 (bn) | 2.86 | 2.12 | 4.64 | 3.85 | 3.27 | 4.25 | 4.10 |
+| Population 2020 (bn) | 7.95 | 2.05 | 8.59 | 7.30 | 8.13 | 8.72 | 7.48 |
+| Population peak (bn) | 8.28 @2028 | 2.12 @2100 | 9.31 @2036 | 7.87 @2037 | 8.41 @2028 | 9.69 @2039 | 7.82 @2030 |
+| Population 2100 (bn) | 2.86 | 2.12 | 4.64 | 3.85 | 3.18 | 4.04 | 4.10 |
 | Industrial output 1970 (tn) | 0.61 | 0.07 | 0.72 | 0.69 | 0.72 | 0.72 | 0.55 |
-| Industrial output peak (tn) | 3.21 @2023 | 0.07 @1960 | 2.96 @2021 | 2.27 @2025 | 2.50 @2020 | 3.05 @2024 | 2.20 @2030 |
-| Resources left 2100 | 12% | 94% | 13% | 18% | 17.5% | 13.7% | 3% |
-| Pollution index 2020 | 6.4 | 0.1 | 0.3 | 6.1 | 6.33 | 0.83 | 13.5 |
-| Food/capita 1970 | 394.7 | 223.2 | 415.9 | 382.9 | 412.7 | 416.7 | 320 |
-| Food/capita 2020 | 281.0 | 218.3 | 520.4 | 311.3 | 341.9 | 478.1 | 375 |
-| Food/capita 2050 | 182.2 | 217.5 | 300.4 | 227.2 | 176.6 | 305.3 | 265 |
-| Food/capita 2100 | 181.6 | 216.9 | 217.4 | 176.8 | 187.4 | 152.0 | 180 |
+| Industrial output peak (tn) | 3.21 @2023 | 0.07 @1960 | 2.96 @2021 | 2.27 @2025 | 2.67 @2018 | 3.21 @2022 | 2.20 @2030 |
+| Resources left 2100 | 12% | 94% | 13% | 18% | 16.4% | 13.0% | 3% |
+| Pollution index 2020 | 6.4 | 0.1 | 0.3 | 6.1 | 6.43 | 0.83 | 13.5 |
+| Food/capita 1970 | 394.7 | 223.2 | 415.9 | 382.9 | 412.9 | 416.6 | 320 |
+| Food/capita 2020 | 281.0 | 218.3 | 520.4 | 311.3 | 368.4 | 513.0 | 375 |
+| Food/capita 2050 | 182.2 | 217.5 | 300.4 | 227.2 | 178.8 | 299.7 | 265 |
+| Food/capita 2100 | 181.6 | 216.9 | 217.4 | 176.8 | 191.8 | 149.7 | 180 |
 
 ### Yearly comparison artifact (L3)
 
@@ -137,7 +146,7 @@ PYTHONHASHSEED=0 .venv/bin/python scripts/generate_standard_run_comparison.py \
 ```
 
 SHA-256 of the committed file generated in this environment:
-`5d1c7f29a3abc929570fe102988d98221fb010df7a6977728a9e19faa18179b4`.
+`5b5be7ba704b1ad1f91f4dcfdba05e90e818dd050dc34488638af065c5f33029`.
 Running the command twice produced byte-identical files. The unit test
 `tests/unit/test_standard_run_comparison_artifact.py` regenerates to
 `tmp_path` and checks schema/values against the committed CSV.
@@ -172,15 +181,15 @@ decadal connector and emits no pass/fail status. Final per-variable NRMSDs:
 
 | Variable | Method | `world3_03` | `nebel_2024` |
 |---|---|---:|---:|
-| population | direct | 0.0931 | 0.2027 |
-| industrial_output | change_rate | 2.0038 | 2.1666 |
-| food_per_capita | change_rate | 7.7456 | 5.0179 |
-| nr_fraction_remaining | change_rate | 0.6569 | 0.6258 |
-| pollution_index | change_rate | 1.0352 | 1.6921 |
-| life_expectancy | direct | 0.2782 | 0.1792 |
-| human_welfare_index | direct | 0.2109 | 0.1692 |
-| ecological_footprint | direct | 14.1067 | 15.6195 |
-| mean (unweighted, structural only) | — | 3.2663 | 3.2091 |
+| population | direct | 0.1103 | 0.2069 |
+| industrial_output | change_rate | 2.2749 | 2.3975 |
+| food_per_capita | change_rate | 8.0514 | 5.0878 |
+| nr_fraction_remaining | change_rate | 0.6619 | 0.6405 |
+| pollution_index | change_rate | 1.0497 | 1.6836 |
+| life_expectancy | direct | 0.2674 | 0.1828 |
+| human_welfare_index | direct | 0.2176 | 0.1801 |
+| ecological_footprint | direct | 14.4108 | 15.6455 |
+| mean (unweighted, structural only) | — | 3.3805 | 3.2531 |
 
 The ecological footprint reference scale is roughly 11–16× below the model
 scale (EF is ~5.4 at 1900), and other structural gaps (earlier food peak,

@@ -58,7 +58,7 @@ def test_lymc_table_matches_canonical_26_points() -> None:
         760.0, 800.0, 840.0, 880.0, 920.0, 960.0, 1000.0,
     )
     assert _LYMC_Y == (
-        1.0, 3.0, 3.8, 4.4, 4.9, 5.4, 5.7, 6.0, 6.3, 6.6,
+        1.0, 3.0, 4.5, 5.0, 5.3, 5.6, 5.9, 6.1, 6.35, 6.6,
         6.9, 7.2, 7.4, 7.6, 7.8, 8.0, 8.2, 8.4, 8.6, 8.8,
         9.0, 9.2, 9.4, 9.6, 9.8, 10.0,
     )
@@ -76,11 +76,14 @@ def test_mlymc_table_matches_canonical_lookup() -> None:
 
 
 def test_lymc_corrected_interior_points() -> None:
-    # Previously wrong at 80/120/160/200 ($/ha/yr).
-    assert table_lookup(80.0, _LYMC_X, _LYMC_Y) == pytest.approx(3.8)
-    assert table_lookup(120.0, _LYMC_X, _LYMC_Y) == pytest.approx(4.4)
-    assert table_lookup(160.0, _LYMC_X, _LYMC_Y) == pytest.approx(4.9)
-    assert table_lookup(200.0, _LYMC_X, _LYMC_Y) == pytest.approx(5.4)
+    # Values from wrld3-03.mdl LYMCT#102.1 at 80-320 $/ha/yr.
+    assert table_lookup(80.0, _LYMC_X, _LYMC_Y) == pytest.approx(4.5)
+    assert table_lookup(120.0, _LYMC_X, _LYMC_Y) == pytest.approx(5.0)
+    assert table_lookup(160.0, _LYMC_X, _LYMC_Y) == pytest.approx(5.3)
+    assert table_lookup(200.0, _LYMC_X, _LYMC_Y) == pytest.approx(5.6)
+    assert table_lookup(240.0, _LYMC_X, _LYMC_Y) == pytest.approx(5.9)
+    assert table_lookup(280.0, _LYMC_X, _LYMC_Y) == pytest.approx(6.1)
+    assert table_lookup(320.0, _LYMC_X, _LYMC_Y) == pytest.approx(6.35)
 
 
 def test_mlymc_clamps_outside_table_range() -> None:
