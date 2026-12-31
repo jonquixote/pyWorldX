@@ -93,6 +93,10 @@ Commits on `fix/standard-run-remediation`:
   standard-run/canonical-equation/cross-coupling tests, replaced the stale
   snapshot with the explicit six-sector `world3_03` drift snapshot and
   provenance/regeneration command.
+- `5db4f08` (PR #20 CI follow-up): fixed the locked-ruff lint failure,
+  added edge-case tests to restore branch coverage to 100%, and made the
+  Phase 2 GHG forcing identity hold for both hash-seed-dependent
+  bootstrap orderings at `t=0`.
 
 ## Standard-run comparison (final code)
 
@@ -251,23 +255,27 @@ validation and not pass/fail results.
 
 ## Final verification (L5)
 
-Run from `/srv/agent-work/pyWorldX` on 2026-12-30 with `.venv/bin/python`
-(Python 3.14.4, pytest 9.2.0, numpy 2.5.5, pandas 2.3.3, mypy 2.4.1,
-ruff 0.17.7; optional optuna 4.9.0, SALib 1.6.0, duckdb 1.5.6, typer 0.24.2,
-pyarrow 23.0.1, openpyxl 3.1.5 are installed; `scipy 1.18.1` is also present
-but undeclared and unused by this remediation):
+Re-run on 2026-12-30 after the PR #20 CI follow-up (`5db4f08`) in the
+CI-locked Poetry environment: Python 3.12.16, pytest 8.4.2, numpy 1.26.4,
+pandas 2.3.3, pydantic 2.12.5, mypy 1.20.0, ruff 0.3.7, coverage 7.18.1,
+optuna 4.8.0, SALib 1.5.1, scipy 1.17.1, plus pipeline extras (typer 0.24.1,
+pyarrow, openpyxl, duckdb, requests, python-dotenv). Earlier WS7 numbers were
+recorded on Python 3.14.4 with newer local tools; these locked-environment
+results supersede them:
 
 | Command | Result |
 |---|---|
-| `.venv/bin/python -m pytest tests/ -q` | **1225 passed, 2 skipped, 1 warning** (19.68s; warning is pre-existing `.pytest_cache` permission denied) |
-| `.venv/bin/python -m pytest data_pipeline/tests/ -q -m "not network"` | **558 passed, 20 deselected, 3 warnings** (16.42s; warnings from typer deprecation and `.pytest_cache` permissions) |
-| `.venv/bin/ruff check pyworldx/ tests/ data_pipeline/` | **416 errors** in pre-existing unmodified files (419 at WS6; 3 pre-existing `UP045` findings in `data_pipeline/transforms/nebcal_transform.py` were fixed while updating its stale citation; 0 in WS1–WS7 changed/new files; remaining repo-wide findings left untouched) |
+| `.venv/bin/python -m pytest tests/ -q --ignore=tests/validation` | **1232 passed, 2 skipped, 4 warnings** (19.26s; warnings are pre-existing SALib/multiprocessing/pytest-cache warnings) |
+| `.venv/bin/python -m pytest data_pipeline/tests/ -q -m "not network"` | **558 passed, 20 deselected, 1 warning** (12.59s; warning is pre-existing `.pytest_cache` permission denied) |
+| `.venv/bin/ruff check pyworldx/ tests/ data_pipeline/` | **All checks passed** (0 errors with CI-locked ruff 0.3.7) |
 | `.venv/bin/mypy pyworldx/ --ignore-missing-imports` | **Success: no issues found in 95 source files** |
 | `.venv/bin/mypy data_pipeline/ --ignore-missing-imports` | **Success: no issues found in 106 source files** |
+| `COVERAGE_FILE=.coverage.ci .venv/bin/coverage run --branch -m pytest -q` | **1790 passed, 2 skipped, 20 deselected, 4 warnings** (69.98s) |
+| `coverage json ... && python scripts/check_coverage.py ...` | **PASS** — lines/statements 100.00%, branches 100.00%, functions 96.96%, combined 100.00% (floors 99/99/96/99) |
 
 The two skipped core tests are the optional unlicensed empirical-dataset
 integration test and the pre-existing Sobol zero-variance seed skip; there
 are no failures. The author's environment-specific failures were not
 reproduced here because the optional dependencies above are installed; CI
-targets Python 3.11/3.12, so this local 3.14.4 result is recorded rather
-than substituted for CI.
+targets Python 3.11/3.12, so this local 3.12.16 result is recorded in the
+locked environment rather than substituted for both CI matrix versions.
