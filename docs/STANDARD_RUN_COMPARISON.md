@@ -311,22 +311,34 @@ validation and not pass/fail results.
   degradation (~0.00018/yr) does exceed maximum logistic regeneration
   `r0/4 = 0.0125/yr`, driving ESP to zero; the food multiplier then goes to
   zero, and escalating TNDS_AES drains finance/industry. But that is not the
-  only early collapse path: with only `EcosystemServicesSector` removed,
-  population holds near 1.6bn (1.545bn in 1920, 1.575bn in 2000, 1.608bn in
-  2100) and food stays available, yet industrial output still falls from
-  `6.65e10` in 1900 to `1.233e9` (`0.0012tn`) by 1920. The confirmed
-  additional cause is a `SEIRModule` unit mismatch: `PopulationSector`
-  writes `death_rate` as total deaths in persons/year (~`7.4e7` at 1900),
-  while `SEIRModule` treats it as a fractional per-year mortality rate.
-  That collapses the SEIR compartments (`I`/`R` go negative under the
-  existing substep clamps), and `labor_force_multiplier` falls from `1` to
-  `0.0106` by 1910 and `7.2e-5` by 1920. Capital then sees a huge effective
-  labor shortage, `LUFD` rises, and `CUF` hits its `0.1` floor, which drives
+  only early collapse path. Note that `make_phase2_sectors()` installs
+  `HumanCapitalSector`, so the 16-sector stack runs the capability-gated
+  Cobb-Douglas capital branch and its numbers depend on `_CD_ALPHA`. The
+  claim-4 figures were measured under the reverted `α=1.0` candidate
+  (`e5eafc9`); the current post-revert `α=0.25` code shows the same
+  collapse with slightly different magnitudes (both given). With only
+  `EcosystemServicesSector` removed, population holds near 1.6bn and food
+  stays available, yet industrial output still collapses. Under `α=1.0`
+  (reverted): POP 1.545bn in 1920, 1.575bn in 2000, 1.608bn in 2100; IO
+  falls from `6.65e10` in 1900 to `1.233e9` (`0.0012tn`) by 1920. Under the
+  current `α=0.25`: POP 1.541bn in 1920, 1.535bn in 2000, 1.599bn in 2100;
+  IO falls to `2.377e9` (`0.0024tn`) by 1920. The confirmed additional
+  cause is a `SEIRModule` unit mismatch: `PopulationSector` writes
+  `death_rate` as total deaths in persons/year (~`7.4e7` at 1900), while
+  `SEIRModule` treats it as a fractional per-year mortality rate. That
+  collapses the SEIR compartments (`I`/`R` go negative under the existing
+  substep clamps), and `labor_force_multiplier` falls from `1` to `0.0106`
+  by 1910 and `7.2e-5` by 1920 (these hold under both code states). Capital
+  then sees a huge effective labor shortage, `LUFD` rises, and `CUF` hits
+  its `0.1` floor (min `0.1` reached in 1908 under `α=0.25`), which drives
   the no-ecosystem industry collapse even while `fcaor` stays `0.05` and
   finance remains solvent. Removing both `EcosystemServicesSector` and
-  `SEIRModule` keeps industrial output near `0.070tn` through 1920; that run
-  collapses later (about `0.029tn` in 1950 and `7.1e7` in 2000) under
-  warming/heat shock and food collapse. Temperature in the full stack peaks
+  `SEIRModule` avoids the early industry collapse: under `α=1.0` IO stays
+  near `0.070tn` through 1920; under the current `α=0.25` IO stays near
+  `0.055tn` through 1920 (vs `0.0024tn` with SEIR present), still confirming
+  SEIR as the early-collapse driver. That both-removed run collapses later
+  under warming/heat shock and food collapse (under `α=0.25`: POP falls to
+  `5.6e7` by 2000 and IO to `0.046tn` by 2000). Temperature in the full stack peaks
   at ~1.04°C in 1913 (1.04–1.10°C across hash-seed bootstrap orderings),
   below the 2°C heat-shock threshold, and `heat_shock_multiplier` stays 1.0;
   phosphorus availability and SOC resilience remain 1.0. The earlier draft's
