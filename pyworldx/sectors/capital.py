@@ -1,12 +1,16 @@
-"""World3-03 Capital sector with Cobb-Douglas production function.
+"""World3-03 Capital sector with optional Cobb-Douglas production function.
 
 Calibrated to wrld3-03.mdl (Vensim, September 29 2005).
-Phase 2 upgrade: Cobb-Douglas production (Q81, Q64).
+Phase 2 upgrade: Cobb-Douglas production (Q81, Q64) is an extension used
+only when a human-capital provider sector is installed.
 
 Stocks: IC (industrial capital), SC (service capital), LUFD (delayed labor utilization fraction)
 Flows:  IC investment/depreciation, SC investment/depreciation, LUFD delay smoothing
 
-  IO   = A · K^α · R^β · H^(1-α-β) · CUF      (Cobb-Douglas, Q81)
+  IO   = IC · (1 - FCAOR) · CUF / ICOR        (World3-03, default)
+  IO   = A · K^α · R^β · H^(1-α-β) · CUF      (Cobb-Douglas, Q81; only when a
+                                               provider writes
+                                               human_capital_multiplier)
   SO   = SC * CUF / SCOR
   FIOAI = 1 - FIOAA - FIOAS - FIOAC   (residual)
 
@@ -18,6 +22,8 @@ Flows:  IC investment/depreciation, SC investment/depreciation, LUFD delay smoot
     β = 0.20  (resource/energy elasticity)
     1-α-β = 0.55  (human capital / skilled labor elasticity)
     A = TFP constant, calibrated so IO(1900) = 6.65×10¹⁰
+    resource_elasticity (β) applies only to the Cobb-Douglas branch;
+    the World3-03 linear branch multiplies by (1 - FCAOR) directly.
 
 Labor subsector (Phase D):
   labor_force = (P2 + P3) * LFPF
@@ -25,21 +31,27 @@ Labor subsector (Phase D):
   LUF = jobs / labor_force
   CUF = CUF_Table(LUFD)
 
-Key W3-03 corrections:
+Key W3-03 corrections and approximations:
   - ALIC1 = 14 years  ->  depreciation = 1/14
-  - IO includes (1-FCAOR) resource cost feedback via Cobb-Douglas R input
+  - Default IO = IC * (1 - FCAOR) * CUF / ICOR; only the capability-gated
+    Cobb-Douglas extension applies R^beta with R = (1 - FCAOR)
   - FIOAS table corrected to W3-03 values
   - FIOAI is a residual, not a separate table
-  - FIOAC (consumption fraction) via ISOPC table
+  - FIOAC (consumption fraction) is the constant FIOAC1 = 0.43; the
+    variable post-IET=4000 branch is not implemented (standard-run approximation)
 """
 
 from __future__ import annotations
 
 from pyworldx.core.metadata import EquationSource, ValidationStatus, WORLD7Alignment
 from pyworldx.core.quantities import Quantity
-from pyworldx.sectors.base import RunContext
+from pyworldx.sectors.base import (
+    CAPABILITY_ENERGY_SUPPLY,
+    CAPABILITY_HUMAN_CAPITAL,
+    RunContext,
+    ctx_has_capability,
+)
 from pyworldx.sectors.table_functions import table_lookup
-
 
 # ── Nonlinear depreciation multiplier ─────────────────────────────────
 
@@ -68,11 +80,6 @@ def depreciation_multiplier(maintenance_ratio: float) -> float:
 _FIOAS_X = (0.0, 0.5, 1.0, 1.5, 2.0)
 _FIOAS_Y = (0.3, 0.2, 0.1, 0.05, 0.0)
 
-# Fraction of IO to consumption: FIOACV(IOPC/IOPC_DESIRED)
-# MDL: FIOACV  (indicator autonomous consumption)
-_FIOACV_X = (0.0, 0.2, 0.4, 0.6, 0.8, 1.0, 1.2, 1.4, 1.6, 1.8, 2.0)
-_FIOACV_Y = (0.3, 0.32, 0.34, 0.36, 0.38, 0.43, 0.73, 0.77, 0.81, 0.82, 0.83)
-
 # Jobs per industrial capital unit: JPICU(IOPC)
 _JPICU_X = (50.0, 200.0, 350.0, 500.0, 650.0, 800.0)
 _JPICU_Y = (0.00037, 0.00018, 0.00012, 9e-05, 7e-05, 6e-05)
@@ -94,8 +101,9 @@ _CUF_Y = (1.0, 0.9, 0.7, 0.3, 0.1, 0.1)
 
 _IC0 = 2.1e11       # initial industrial capital (1900)
 _SC0 = 1.44e11      # initial service capital (1900)
-_ICOR1 = 3.0        # industrial capital-output ratio (years) — kept for SO
+_ICOR1 = 3.0        # industrial capital-output ratio (years)
 _SCOR1 = 1.0        # service capital-output ratio (years)
+_FIOAC1 = 0.43      # fraction of IO allocated to consumption (IET=4000)
 _ALIC1 = 14.0       # average life of industrial capital (years)
 _ALSC1 = 20.0       # average life of service capital (years)
 
@@ -123,16 +131,17 @@ _ISOPC_X = (0.0, 200.0, 400.0, 600.0, 800.0, 1000.0, 1200.0, 1400.0, 1600.0)
 _ISOPC_Y = (40.0, 300.0, 640.0, 1000.0, 1220.0, 1450.0, 1650.0, 1800.0, 2000.0)
 _LFPF = 0.75        # labor force participation fraction
 _LUFDT = 2.0        # labor utilization fraction delay time (years)
-_IOPC0 = 40.3       # initial IOPC (1900): IO0 / POP0 = 6.65e10 / 1.65e9
-_IET = 3.0          # income expectation averaging time (years)
 
 
 class CapitalSector:
-    """World3-03 Capital sector with Cobb-Douglas production (Q81).
+    """World3-03 Capital sector with optional Cobb-Douglas production (Q81).
 
-    Production function: IO = A · K^α · R^β · H^γ · CUF
-      K = IC, R = (1-FCAOR), H = human_capital_multiplier
-      α=0.25, β=0.20, γ=0.55
+    Default World3-03 production: IO = IC · (1-FCAOR) · CUF / ICOR.
+    When a human-capital provider sector is installed, the Cobb-Douglas
+    extension is used: IO = A · K^α · R^β · H^γ · CUF, with
+    K = IC, R = (1-FCAOR), H = human_capital_multiplier,
+    α=0.25, β=0.20, γ=0.55. Mode depends on the run context capability,
+    never on shared-state key presence.
 
     Stocks: IC (industrial capital), SC (service capital), LUFD
     Reads:  fcaor, POP, food_per_capita, service_output_per_capita,
@@ -154,14 +163,14 @@ class CapitalSector:
     scor: float = _SCOR1
     alic: float = _ALIC1
     alsc: float = _ALSC1
-    resource_elasticity: float = _CD_BETA  # Cobb-Douglas β; mutable for scenarios
+    fioac: float = _FIOAC1  # consumption share; overridable via capital.fioac
+    resource_elasticity: float = _CD_BETA  # CD branch only; mutable for scenarios
 
     def init_stocks(self, ctx: RunContext) -> dict[str, Quantity]:
         return {
             "IC": Quantity(self.initial_ic, "capital_units"),
             "SC": Quantity(self.initial_sc, "capital_units"),
             "LUFD": Quantity(1.0, "dimensionless"),
-            "IOPCD": Quantity(_IOPC0, "industrial_output_units"),
         }
 
     def compute(
@@ -174,7 +183,6 @@ class CapitalSector:
         ic = stocks["IC"].magnitude
         sc = stocks["SC"].magnitude
         lufd = stocks["LUFD"].magnitude
-        iopcd = stocks["IOPCD"].magnitude
 
         # Read core inputs
         pop = inputs.get("POP", Quantity(1.65e9, "persons")).magnitude
@@ -216,27 +224,39 @@ class CapitalSector:
         
         d_lufd = (luf - lufd) / max(_LUFDT, 1e-6)
 
-        # ── Industrial output (Cobb-Douglas, Q81) ─────────────────────
-        # IO = A · K^α · R^β · H^γ · CUF
-        #   K = IC (industrial capital)
-        #   R = (1 - FCAOR) — resource availability (0-1)
-        #   H = human_capital_multiplier (0-1 index)
-        h_raw = inputs.get(
-            "human_capital_multiplier", Quantity(0.3, "dimensionless")
-        ).magnitude
-
-        # Guard against zero/negative inputs for fractional exponents
-        k_input = max(ic, 1.0)
-        r_input = max(1.0 - fcaor, 1e-6)
-        h_input = max(h_raw, 1e-6)
-
-        io_raw = (
-            _CD_TFP
-            * k_input ** _CD_ALPHA
-            * r_input ** self.resource_elasticity
-            * h_input ** _CD_GAMMA
-            * cuf
-        )
+        # ── Industrial output ─────────────────────────────────────────
+        # Selection is capability-based: only an installed human-capital
+        # provider unlocks the Cobb-Douglas extension. A stray
+        # human_capital_multiplier key cannot switch modes.
+        if not ctx_has_capability(ctx, CAPABILITY_HUMAN_CAPITAL):
+            # World3-03: output is proportional to capital so reinvested
+            # output compounds. Keep ICOR effective.
+            io_raw = (
+                ic
+                * max(1.0 - fcaor, 0.0)
+                * cuf
+                / max(self.icor, 1e-9)
+            )
+        else:
+            # Cobb-Douglas (Q81): IO = A · K^α · R^β · H^γ · CUF
+            #   K = IC (industrial capital)
+            #   R = (1 - FCAOR) — resource availability (0-1)
+            #   H = human_capital_multiplier (0-1 index),
+            #       neutral 1.0 if the active provider has not written yet
+            h_q = inputs.get(
+                "human_capital_multiplier",
+                Quantity(1.0, "dimensionless"),
+            )
+            k_input = max(ic, 1.0)
+            r_input = max(1.0 - fcaor, 1e-6)
+            h_input = max(h_q.magnitude, 1e-6)
+            io_raw = (
+                _CD_TFP
+                * k_input ** _CD_ALPHA
+                * r_input ** self.resource_elasticity
+                * h_input ** _CD_GAMMA
+                * cuf
+            )
 
         # Gini inequality tax: high inequality (low resource_share_bot90) reduces
         # effective labor productivity because the working majority is resource-starved.
@@ -267,22 +287,22 @@ class CapitalSector:
         sopc_ratio = sopc / max(isopc, 1.0)
         fioas = table_lookup(sopc_ratio, _FIOAS_X, _FIOAS_Y)
 
-        # FIOAC: consumption allocation based on income level
-        # W3-03: ratio is IOPC / IOPC_desired (smoothed expectation)
-        iopc_ratio = iopc / max(iopcd, 1.0)
-        fioac = table_lookup(iopc_ratio, _FIOACV_X, _FIOACV_Y)
-
-        # IOPCD: smooth IOPC desired (income expectation)
-        d_iopcd = (iopc - iopcd) / max(_IET, 1e-6)
+        # FIOAC: constant consumption share in World3-03 until IET=4000
+        fioac = self.fioac
 
         # FIOAI: industrial investment is the residual
         fioai = max(1.0 - fioaa - fioas - fioac, 0.0)
 
-        # Energy supply constraint: scale new investments when supply is insufficient
-        esf = inputs.get(
-            "energy_supply_factor", Quantity(1.0, "dimensionless")
-        ).magnitude
-        esf = max(0.0, min(esf, 1.0))
+        # Energy supply constraint: only meaningful when an energy supply
+        # provider is installed. Without one the gate is neutral even if a
+        # stray energy_supply_factor key holds a non-neutral value.
+        if ctx_has_capability(ctx, CAPABILITY_ENERGY_SUPPLY):
+            esf = inputs.get(
+                "energy_supply_factor", Quantity(1.0, "dimensionless")
+            ).magnitude
+            esf = max(0.0, min(esf, 1.0))
+        else:
+            esf = 1.0
 
         # Financial resilience: gate investment when balance sheets are stressed
         fin_res = inputs.get(
@@ -334,7 +354,6 @@ class CapitalSector:
             ),
             "d_SC": Quantity(sc_investment - sc_depreciation, "capital_units"),
             "d_LUFD": Quantity(d_lufd, "dimensionless"),
-            "d_IOPCD": Quantity(d_iopcd, "industrial_output_units"),
             "industrial_output": Quantity(io, "industrial_output_units"),
             "industrial_output_per_capita": Quantity(iopc, "industrial_output_units"),
             "service_output": Quantity(so, "service_output_units"),
@@ -377,7 +396,6 @@ class CapitalSector:
             "IC",
             "SC",
             "LUFD",
-            "IOPCD",
             "industrial_output",
             "industrial_output_per_capita",
             "service_output",
@@ -412,12 +430,12 @@ class CapitalSector:
             "equation_source": EquationSource.SYNTHESIZED_FROM_PRIMARY_LITERATURE,
             "world7_alignment": WORLD7Alignment.APPROXIMATE,
             "approximations": [
-                "FIOAC table simplified normalization",
-                "Cobb-Douglas IO = A·K^0.25·R^0.20·H^0.55·CUF (Q81)",
+                "Cobb-Douglas IO = A·K^0.25·R^0.20·H^0.55·CUF (Q81) is an extension used only when a human-capital provider is installed",
+                "FIOAC fixed at FIOAC1=0.43; variable FIOACV after IET=4000 not implemented",
                 "R proxy: (1-FCAOR) resource availability",
             ],
             "free_parameters": [
-                "scor", "alic", "alsc", "maintenance_ratio",
+                "icor", "scor", "alic", "alsc", "fioac", "maintenance_ratio",
                 "_CD_TFP", "_CD_ALPHA", "_CD_BETA", "_CD_GAMMA",
             ],
             "conservation_groups": [],

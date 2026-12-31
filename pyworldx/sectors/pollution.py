@@ -11,16 +11,24 @@ Key auxiliaries: PPOLX (pollution index), AHLM, AHL
   PPOLX    = PPOL / PPOL70
 
 Pollution generation uses the PCRUM chain from resources, not IO directly:
-  PPGIO = PCRUM * POP * FRPM * IMEF * IMTI
+  PPGIO = PCRUM * POP * FRPM * IMEF * IMTI   (NRUR = PCRUM*POP in base run)
   PPGAO = AIPH * AL * FIPM * AMTI
   PPGR  = (PPGIO + PPGAO) * PPGF
-  PPAPR = DELAY3(PPGR, PPTD)  -- 20-year transmission delay
+  PPAPR = DELAY3(PPGR, PPTD)
 
-In this simplified implementation, the DELAY3 is approximated by a
-3-stage pipeline (three cascaded first-order delays).
+The DELAY3 is implemented as a unity-gain 3-stage cascade of first-order
+lags, each with time constant PPTD/3. The output is the third stage itself
+(PPAPR = PPDL3), so a constant PPGR eventually yields PPAPR == PPGR for any
+PPTD. Stages are initialized to the baseline 1900 generation rate so a
+constant baseline forcing does not create an artificial startup ramp.
+World3-03 uses PPTD = 20 years; the corrected Nebel et al. (2024)
+recalibration uses PPTD = 116.38 years (corrigendum DOI 10.1111/jiec.70042;
+provenance and extraction caveats in ``docs/plans/PLAN_NEBEL_NORMALIZE.md``).
 """
 
 from __future__ import annotations
+
+import math
 
 from pyworldx.core.metadata import EquationSource, ValidationStatus, WORLD7Alignment
 from pyworldx.core.quantities import Quantity
@@ -48,10 +56,16 @@ _IMEF = 0.1         # industrial material emissions factor
 _IMTI = 10.0        # industrial material toxicity index
 _AMTI = 1.0         # agricultural material toxicity index
 _FIPM = 0.001       # fraction of inputs as pollution material (ag)
-_PPTD = 111.8       # persistent pollution transmission delay (years); Nebel et al. 2024 (DOI: 10.1111/jiec.13442)
+_PPTD = 20.0        # World3-03 persistent pollution transmission delay (years); Nebel corrected override = 116.38
 _PPGF1 = 1.0        # persistent pollution generation factor (pre-policy)
 _AHL_FACTOR = 1.4   # absorption rate divisor factor from MDL
 _PPOL0 = 2.5e7      # initial PPOL in 1900
+
+# Baseline 1900 persistent-pollution generation used to initialize the
+# DELAY3 stages at steady state (PPGAO0 + PPGIO0):
+#   PPGAO0 = 3.5467 * 0.9e9 * 0.001 * 1.0 = 3.192e6
+#   PPGIO0 = 2.82625e8 * 0.02 * 0.1 * 10 = 5.6525e6
+_INITIAL_PPGR = 8.8445e6
 
 
 class PollutionSector:
@@ -59,7 +73,7 @@ class PollutionSector:
 
     Stocks: PPOL (persistent pollution),
             PPDL1/PPDL2/PPDL3 (3-stage delay pipeline for DELAY3)
-    Reads:  POP, industrial_output, food, AL, nrur
+    Reads:  nrur, aiph, AL, pollution_tech_mult
     Writes: PPOL, pollution_index, pollution_generation, pollution_efficiency
     """
 
@@ -72,12 +86,12 @@ class PollutionSector:
     ppol_1970: float = _PPOL70
     ahl70: float = _AHL70
     pptd: float = _PPTD
+    initial_pollution_generation: float = _INITIAL_PPGR
 
     def init_stocks(self, ctx: RunContext) -> dict[str, Quantity]:
-        # DELAY3 is approximated as 3 cascaded first-order lags.
-        # Each stage delay = PPTD/3. Initial values = initial generation rate.
-        # We start with small initial generation to avoid zero-divide.
-        init_gen = 0.0
+        # Each DELAY3 stage starts at the baseline generation rate, i.e.
+        # steady state for constant forcing at that rate (unity DC gain).
+        init_gen = self.initial_pollution_generation
         return {
             "PPOL": Quantity(self.initial_ppol, "pollution_units"),
             "PPDL1": Quantity(init_gen, "pollution_units"),
@@ -97,22 +111,18 @@ class PollutionSector:
         dl2 = stocks["PPDL2"].magnitude
         dl3 = stocks["PPDL3"].magnitude
 
-        pop = inputs.get("POP", Quantity(1.65e9, "persons")).magnitude
-        food = inputs.get("food", Quantity(0.0, "food_units")).magnitude
-        al = inputs.get("AL", Quantity(0.9e9, "hectares")).magnitude
-
-        # Read PCRUM-based resource usage if available, else estimate
-        pcrum_pop = inputs.get(
-            "nrur", Quantity(pop * 1.0, "resource_units")
+        # Missing inputs default to zero generation (no invented proxies).
+        nrur = inputs.get("nrur", Quantity(0.0, "resource_units")).magnitude
+        aiph = inputs.get(
+            "aiph", Quantity(0.0, "agricultural_inputs_per_hectare")
         ).magnitude
+        al = inputs.get("AL", Quantity(0.0, "hectares")).magnitude
 
         # ── Pollution generation ──────────────────────────────────────
-        # Industrial: uses resource usage as proxy (PCRUM * POP already = NRUR)
-        ppgio = pcrum_pop * _FRPM * _IMEF * _IMTI
+        # Industrial: NRUR = PCRUM * POP * NRUF (base run NRUF=1).
+        ppgio = nrur * _FRPM * _IMEF * _IMTI
 
-        # Agricultural: uses ag input per hectare proxy
-        # AIPH = total ag input / AL; proxy from food/AL
-        aiph = food / max(al, 1.0)
+        # Agricultural (canonical World3-03): AIPH * AL * FIPM * AMTI
         ppgao = aiph * al * _FIPM * _AMTI
 
         # Technology abatement: higher pollution_tech_mult → cleaner production
@@ -126,13 +136,17 @@ class PollutionSector:
         ppgr = (ppgio + ppgao) * ppgf / pol_tech
         pollution_generation = ppgr
 
-        # ── DELAY3 pipeline (3-stage cascade) ─────────────────────────
-        stage_delay = max(self.pptd / 3.0, 0.1)
+        # ── DELAY3 pipeline (unity-gain 3-stage cascade) ──────────────
+        if not math.isfinite(self.pptd) or self.pptd <= 0.0:
+            raise ValueError(
+                f"PPTD must be positive and finite, got {self.pptd!r}"
+            )
+        stage_delay = self.pptd / 3.0
         d_dl1 = (ppgr - dl1) / stage_delay
         d_dl2 = (dl1 - dl2) / stage_delay
         d_dl3 = (dl2 - dl3) / stage_delay
-        # Output of DELAY3 = output of 3rd stage
-        ppapr = dl3 / stage_delay  # appearance rate
+        # Output of DELAY3 = output of 3rd stage (unity DC gain)
+        ppapr = dl3  # appearance rate
 
         # ── Pollution index ───────────────────────────────────────────
         ppolx = ppol / self.ppol_1970
@@ -156,7 +170,7 @@ class PollutionSector:
         }
 
     def declares_reads(self) -> list[str]:
-        return ["POP", "industrial_output", "food", "AL", "nrur", "pollution_tech_mult"]
+        return ["nrur", "aiph", "AL", "pollution_tech_mult"]
 
     def declares_writes(self) -> list[str]:
         return [
@@ -191,15 +205,16 @@ class PollutionSector:
             "equation_source": EquationSource.MEADOWS_SPEC,
             "world7_alignment": WORLD7Alignment.NONE,
             "approximations": [
-                "DELAY3 as 3-stage cascade",
-                "PPGF fixed at 1.0 (no pollution technology in base run)",
-                "Agricultural pollution from food/AL proxy",
+                "DELAY3 as unity-gain 3-stage first-order cascade (each stage PPTD/3); stages initialized to baseline 1900 generation",
+                "PPGF fixed at 1.0 (no pollution technology in base run); pollution_tech_mult divides PPGR as an extension",
+                "Industrial generation uses NRUR (PCRUM*POP*NRUF; base run NRUF=1) rather than expanding PCRUM*POP directly",
             ],
             "free_parameters": [
                 "initial_ppol",
                 "ppol_1970",
                 "ahl70",
                 "pptd",
+                "initial_pollution_generation",
             ],
             "conservation_groups": [],
             "observables": [
@@ -208,5 +223,5 @@ class PollutionSector:
                 "pollution_efficiency",
                 "pollution_generation",
             ],
-            "unit_notes": "pollution_units, dimensionless",
+            "unit_notes": "pollution_units, dimensionless; PPTD in years, canonical World3-03 default 20, Nebel corrigendum 116.38",
         }

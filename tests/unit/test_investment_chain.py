@@ -11,19 +11,20 @@ Tests the W3-03 corrected agricultural input allocation:
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from pyworldx.core.engine import Engine
 from pyworldx.core.quantities import Quantity
 from pyworldx.sectors.agriculture import (
-    AgricultureSector,
     _DCPH_X,
     _DCPH_Y,
     _FALM_X,
     _FALM_Y,
     _FIALD_X,
     _FIALD_Y,
-    _LYMC_X,
-    _LYMC_Y,
+    _MLYMC_X,
+    _MLYMC_Y,
+    AgricultureSector,
 )
 from pyworldx.sectors.base import RunContext
 from pyworldx.sectors.capital import CapitalSector
@@ -111,10 +112,9 @@ def test_falm_splits_ai() -> None:
     s = AgricultureSector()
     ctx = RunContext()
     stocks = s.init_stocks(ctx)
-    # High fpc → PFR high → FALM > 0 → less productive AIPH than CAI/AL
-    inputs_high = dict(_base_inputs())
-    inputs_high["food_per_capita"] = Quantity(800.0, "food_units_per_person")
-    out = s.compute(1970.0, stocks, inputs_high, ctx)
+    # High perceived food ratio PFR → FALM > 0 → less productive AIPH than CAI/AL
+    stocks["PFR"] = Quantity(2.0, "dimensionless")
+    out = s.compute(1970.0, stocks, _base_inputs(), ctx)
     cai = stocks["CAI"].magnitude
     al = stocks["AL"].magnitude
     aiph_if_no_falm = cai / al
@@ -131,17 +131,18 @@ def test_fioaa_from_agriculture_not_capital() -> None:
     assert "frac_io_to_agriculture" in agri.declares_writes()
 
 
-# 9. MLYMC is numerical derivative of LYMC
-def test_mlymc_numerical_derivative() -> None:
-    # Pick an AIPH; numerical derivative should match linearized slope of LYMC table.
+# 9. MLYMC is the canonical lookup table (not a numerical derivative)
+def test_mlymc_canonical_table_lookup() -> None:
     aiph = 100.0
-    delta = 1.0
-    lymc_base = table_lookup(aiph, _LYMC_X, _LYMC_Y)
-    lymc_pert = table_lookup(aiph + delta, _LYMC_X, _LYMC_Y)
-    mlymc = (lymc_pert - lymc_base) / delta
-    # For AIPH in [80,120], LYMC rises from 4.5→5.0 → slope ~0.0125
-    expected = (5.0 - 4.5) / (120.0 - 80.0)
-    assert abs(mlymc - expected) < 1e-6
+    expected = table_lookup(aiph, _MLYMC_X, _MLYMC_Y)
+    # Between 80 (0.015) and 120 (0.011): 0.015 + 0.5 * (0.011 - 0.015)
+    assert expected == pytest.approx(0.013)
+    s = AgricultureSector()
+    ctx = RunContext()
+    stocks = s.init_stocks(ctx)
+    stocks["CAI"] = Quantity(100.0 * 0.9e9 / 0.96, "agricultural_input_units")
+    out = s.compute(0.0, stocks, _base_inputs(), ctx)
+    assert out["mlymc"].magnitude == pytest.approx(expected)
 
 
 # 10. Full chain in engine
@@ -159,6 +160,8 @@ def test_full_chain_in_engine() -> None:
         "frac_io_to_agriculture",
         "aiph",
         "CAI",
+        "PAL",
+        "PFR",
         "fiald",
         "falm",
         "food",

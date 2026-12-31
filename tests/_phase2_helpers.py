@@ -43,10 +43,23 @@ def make_phase2_sectors() -> list[object]:
     ]
 
 
-def make_ctx(master_dt: float = 1.0) -> RunContext:
-    """Return a minimal RunContext using relative time (t=0→200, 1900→2100)."""
+def make_ctx(
+    master_dt: float = 1.0,
+    capabilities: frozenset[str] | set[str] = frozenset(),
+) -> RunContext:
+    """Return a minimal RunContext using relative time (t=0→200, 1900→2100).
+
+    ``capabilities`` mirrors the provider capabilities the Engine derives
+    from installed sectors; unit tests pass them explicitly.
+    """
     # IMPORTANT: use t_start=0.0, NOT 1900.0. The engine runs in relative time.
-    return RunContext(master_dt=master_dt, t_start=0.0, t_end=200.0, shared_state={})
+    return RunContext(
+        master_dt=master_dt,
+        t_start=0.0,
+        t_end=200.0,
+        shared_state={},
+        capabilities=frozenset(capabilities),
+    )
 
 
 def base_shared(year: int = 2020, **overrides: float) -> dict[str, Quantity]:

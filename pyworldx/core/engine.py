@@ -35,7 +35,11 @@ from pyworldx.observability.tracing import (
     TraceCollector,
     TraceLevel,
 )
-from pyworldx.sectors.base import RunContext
+from pyworldx.sectors.base import (
+    CAPABILITY_ENERGY_SUPPLY,
+    RunContext,
+    detect_capabilities,
+)
 
 # Re-export for backward compatibility
 __all__ = [
@@ -151,11 +155,15 @@ class Engine:
             if target.startswith("supply_multiplier_"):
                 shared.setdefault(target, Quantity(1.0, "dimensionless"))
 
+        # Provider capabilities are derived from installed sector instances,
+        # not from shared-state key presence or registrar output.
+        capabilities = detect_capabilities(self.sectors)
         ctx = RunContext(
             master_dt=self.master_dt,
             t_start=self.t_start,
             t_end=self.t_end,
             shared_state=shared,
+            capabilities=capabilities,
         )
 
         # ── Initialize stocks ────────────────────────────────────────
@@ -273,7 +281,11 @@ class Engine:
             # ── 1b) CentralRegistrar: resolve demands, enforce ceiling ─
             if self._central_registrar is not None:
                 self._central_registrar.resolve(
-                    shared, policy_targets=policy_targets
+                    shared,
+                    policy_targets=policy_targets,
+                    has_supply_provider=ctx.has_capability(
+                        CAPABILITY_ENERGY_SUPPLY
+                    ),
                 )
 
             # ── 2) Resolve algebraic loops in single-rate domain ─────

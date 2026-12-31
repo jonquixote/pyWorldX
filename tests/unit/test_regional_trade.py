@@ -103,6 +103,47 @@ class TestRegionalTradeSector:
         # With FPC=100 distributed unevenly, some regions should lifeboat
         # (periphery gets 0.6/2.7 * 100 ≈ 22, below 150 threshold)
 
+    def test_lifeboating_debt_threshold_trigger(self) -> None:
+        """Lifeboating activates when debt/GDP exceeds its threshold."""
+        s = RegionalTradeSector(
+            lifeboating_fpc_threshold=0.0,
+            debt_gdp_lifeboating_threshold=1.5,
+        )
+        ctx = _make_ctx()
+        stocks = s.init_stocks(ctx)
+        inputs = {
+            "food_per_capita": Quantity(300.0, "food_units_per_person"),
+            "industrial_output": Quantity(7.9e11, "industrial_output_units"),
+            "POP": Quantity(2.1e9, "persons"),
+            "temperature_anomaly": Quantity(0.0, "deg_C_anomaly"),
+        }
+        low_debt = dict(inputs)
+        low_debt["debt_to_gdp"] = Quantity(1.0, "dimensionless")
+        out_low = s.compute(0.0, stocks, low_debt, ctx)
+        assert out_low["lifeboating_active"].magnitude == 0.0
+
+        high_debt = dict(inputs)
+        high_debt["debt_to_gdp"] = Quantity(2.0, "dimensionless")
+        out_high = s.compute(0.0, stocks, high_debt, ctx)
+        assert out_high["lifeboating_active"].magnitude == 1.0
+        assert out_high["supply_multiplier_regional_trade"].magnitude == 0.5
+
+    def test_debt_threshold_disabled_by_default(self) -> None:
+        s = RegionalTradeSector(lifeboating_fpc_threshold=0.0)
+        assert s.debt_gdp_lifeboating_threshold is None
+        ctx = _make_ctx()
+        inputs = {
+            "food_per_capita": Quantity(300.0, "food_units_per_person"),
+            "industrial_output": Quantity(7.9e11, "industrial_output_units"),
+            "POP": Quantity(2.1e9, "persons"),
+            "temperature_anomaly": Quantity(0.0, "deg_C_anomaly"),
+            "debt_to_gdp": Quantity(100.0, "dimensionless"),
+        }
+        out = s.compute(
+            0.0, s.init_stocks(ctx), inputs, ctx
+        )
+        assert out["lifeboating_active"].magnitude == 0.0
+
     def test_migration_flows_exist(self) -> None:
         """Migration flows should be computed internally."""
         s = RegionalTradeSector()
@@ -169,11 +210,11 @@ class TestRegionalTradeSector:
 class TestRegionalIntegration:
     def test_regional_with_base_sectors(self) -> None:
         """Regional sector runs alongside base sectors."""
-        from pyworldx.sectors.population import PopulationSector
-        from pyworldx.sectors.capital import CapitalSector
         from pyworldx.sectors.agriculture import AgricultureSector
-        from pyworldx.sectors.resources import ResourcesSector
+        from pyworldx.sectors.capital import CapitalSector
         from pyworldx.sectors.pollution import PollutionSector
+        from pyworldx.sectors.population import PopulationSector
+        from pyworldx.sectors.resources import ResourcesSector
         from pyworldx.sectors.welfare import WelfareSector
 
         sectors = [
@@ -198,16 +239,16 @@ class TestRegionalIntegration:
 
     def test_regional_with_all_phase2(self) -> None:
         """Regional sector runs with most Phase 2 sectors (excluding SEIR)."""
-        from pyworldx.sectors.population import PopulationSector
-        from pyworldx.sectors.capital import CapitalSector
         from pyworldx.sectors.agriculture import AgricultureSector
-        from pyworldx.sectors.resources import ResourcesSector
-        from pyworldx.sectors.pollution import PollutionSector
-        from pyworldx.sectors.welfare import WelfareSector
+        from pyworldx.sectors.capital import CapitalSector
+        from pyworldx.sectors.climate import ClimateSector
+        from pyworldx.sectors.ecosystem_services import EcosystemServicesSector
         from pyworldx.sectors.human_capital import HumanCapitalSector
         from pyworldx.sectors.phosphorus import PhosphorusSector
-        from pyworldx.sectors.ecosystem_services import EcosystemServicesSector
-        from pyworldx.sectors.climate import ClimateSector
+        from pyworldx.sectors.pollution import PollutionSector
+        from pyworldx.sectors.population import PopulationSector
+        from pyworldx.sectors.resources import ResourcesSector
+        from pyworldx.sectors.welfare import WelfareSector
 
         sectors = [
             PopulationSector(),

@@ -24,7 +24,7 @@ from pyworldx.presets import (
     list_presets,
     register_preset,
 )
-from pyworldx.scenarios.scenario import Scenario
+from pyworldx.scenarios.scenario import Scenario, apply_parameter_overrides
 
 # ═══════════════════════════════════════════════════════════════════════
 # ModelPreset dataclass
@@ -83,13 +83,15 @@ class TestBuiltinPresets:
         assert NEBEL_2024.name == "nebel_2024"
 
     def test_nebel_2024_has_overrides(self):
-        """Nebel should have at least the headline alic parameter.
-        NOTE: pptd=111.8 is now the engine default (Phase 0.5), not a Nebel override.
-        """
+        """Nebel overrides include alic and corrected pollution PPTD."""
         assert "capital.alic" in NEBEL_2024.parameter_overrides
+        assert "pollution.pptd" in NEBEL_2024.parameter_overrides
 
     def test_nebel_2024_alic_value(self):
         assert NEBEL_2024.parameter_overrides["capital.alic"] == 15.24
+
+    def test_nebel_2024_pptd_corrected_value(self):
+        assert NEBEL_2024.parameter_overrides["pollution.pptd"] == 116.38
 
     def test_nebel_2024_year(self):
         assert NEBEL_2024.year == 2024
@@ -150,13 +152,13 @@ class TestPresetRegistryIntegration:
         params = WORLD3_03.apply_to_registry(reg)
         defaults = reg.get_defaults()
         assert params == defaults
+        assert params["pollution.pptd"] == 20.0
 
     def test_nebel_overrides_applied(self):
         reg = build_world3_parameter_registry()
         params = NEBEL_2024.apply_to_registry(reg)
         assert params["capital.alic"] == 15.24
-        # pptd=111.8 is now the engine default — no longer a Nebel override
-        assert params["pollution.pptd"] == 111.8
+        assert params["pollution.pptd"] == 116.38
 
     def test_nebel_preserves_non_overridden_defaults(self):
         reg = build_world3_parameter_registry()
@@ -214,7 +216,40 @@ class TestScenarioFromPreset:
         scenario = Scenario.from_preset("nebel_2024")
         assert "capital.alic" in scenario.parameter_overrides
         assert scenario.parameter_overrides["capital.alic"] == 15.24
+        assert scenario.parameter_overrides["pollution.pptd"] == 116.38
         assert "nebel_2024" in scenario.tags
+
+    def test_nebel_scenario_applies_pptd_to_real_sector(self):
+        from pyworldx.sectors.agriculture import AgricultureSector
+        from pyworldx.sectors.capital import CapitalSector
+        from pyworldx.sectors.pollution import PollutionSector
+        from pyworldx.sectors.resources import ResourcesSector
+
+        w3_sectors = [
+            CapitalSector(),
+            AgricultureSector(),
+            ResourcesSector(),
+            PollutionSector(),
+        ]
+        nebel_sectors = [
+            CapitalSector(),
+            AgricultureSector(),
+            ResourcesSector(),
+            PollutionSector(),
+        ]
+        apply_parameter_overrides(
+            Scenario.from_preset("world3_03"), w3_sectors
+        )
+        report = apply_parameter_overrides(
+            Scenario.from_preset("nebel_2024"), nebel_sectors
+        )
+        assert report.ok
+        w3_sector = next(s for s in w3_sectors if s.name == "pollution")
+        nebel_sector = next(
+            s for s in nebel_sectors if s.name == "pollution"
+        )
+        assert w3_sector.pptd == pytest.approx(20.0)
+        assert nebel_sector.pptd == pytest.approx(116.38)
 
     def test_custom_name(self):
         scenario = Scenario.from_preset("world3_03", name="my_scenario")

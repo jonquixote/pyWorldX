@@ -2,7 +2,8 @@
 
 Transform step 9 of the pipeline. Reconstructs the GDP-deflated
 industrial output, food, services, and pollution proxy series used
-in Nebel et al. (2023) to derive the Section 13.1 NRMSD bounds.
+in Nebel et al. (2023/2024) validation analysis (the old "Section 13.1"
+paper citation was incorrect; see docs/plans/PLAN_NEBEL_NORMALIZE.md).
 
 Runtime dependency: Requires World Bank GDP deflator in the raw store.
 """
@@ -10,7 +11,6 @@ Runtime dependency: Requires World Bank GDP deflator in the raw store.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional
 
 import pandas as pd
 
@@ -20,7 +20,7 @@ from data_pipeline.transforms.deflation import deflate_world_bank_values
 
 def reconstruct_industrial_output(
     raw_dir: Path,
-    world_bank_gdp: Optional[pd.DataFrame] = None,
+    world_bank_gdp: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """Reconstruct GDP-deflated industrial output series.
 
@@ -68,7 +68,7 @@ def reconstruct_industrial_output(
 
 def reconstruct_food_production(
     raw_dir: Path,
-    faostat_fbs: Optional[pd.DataFrame] = None,
+    faostat_fbs: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """Reconstruct food production series from FAO Food Balance Sheets.
 
@@ -89,7 +89,7 @@ def reconstruct_food_production(
 
 def reconstruct_pollution_proxy(
     raw_dir: Path,
-    co2_sources: Optional[list[str]] = None,
+    co2_sources: list[str] | None = None,
 ) -> pd.DataFrame:
     """Reconstruct pollution proxy from CO2 emissions data.
 

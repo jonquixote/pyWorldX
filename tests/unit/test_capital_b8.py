@@ -1,9 +1,12 @@
 """Task B8: capital.py must read energy_supply_factor and gate investment."""
 from __future__ import annotations
 
-from pyworldx.sectors.capital import CapitalSector
+import pytest
+
 from pyworldx.core.quantities import Quantity
-from tests._phase2_helpers import make_ctx, base_shared
+from pyworldx.sectors.base import CAPABILITY_ENERGY_SUPPLY
+from pyworldx.sectors.capital import CapitalSector
+from tests._phase2_helpers import base_shared, make_ctx
 
 
 def _stocks() -> dict:
@@ -11,7 +14,6 @@ def _stocks() -> dict:
         "IC": Quantity(2.1e11, "capital_units"),
         "SC": Quantity(1.44e11, "capital_units"),
         "LUFD": Quantity(1.0, "dimensionless"),
-        "IOPCD": Quantity(40.3, "industrial_output_units"),
     }
 
 
@@ -21,8 +23,8 @@ def test_energy_supply_factor_in_declares_reads() -> None:
 
 
 def test_energy_constrained_reduces_investment() -> None:
-    """energy_supply_factor < 1.0 must reduce IC investment vs unconstrained."""
-    ctx = make_ctx()
+    """With an energy provider installed, factor < 1 reduces IC investment."""
+    ctx = make_ctx(capabilities={CAPABILITY_ENERGY_SUPPLY})
     fs = CapitalSector()
 
     shared_full = base_shared()
@@ -44,8 +46,8 @@ def test_energy_constrained_reduces_investment() -> None:
 
 
 def test_full_energy_supply_unaffected() -> None:
-    """energy_supply_factor=1.0 must give the same result as missing key (default=1.0)."""
-    ctx = make_ctx()
+    """With provider installed, factor=1.0 equals missing key (neutral default)."""
+    ctx = make_ctx(capabilities={CAPABILITY_ENERGY_SUPPLY})
     fs = CapitalSector()
 
     shared_default = base_shared()
@@ -58,4 +60,22 @@ def test_full_energy_supply_unaffected() -> None:
 
     assert abs(r_default["d_IC"].magnitude - r_explicit["d_IC"].magnitude) < 1.0, (
         "ESF=1.0 should give same result as no ESF key"
+    )
+
+
+def test_no_energy_provider_keeps_gate_neutral() -> None:
+    """Without an energy provider, raw energy_supply_factor keys are ignored."""
+    ctx = make_ctx()
+    fs = CapitalSector()
+
+    shared_neutral = base_shared()
+    shared_neutral["energy_supply_factor"] = Quantity(1.0, "dimensionless")
+    shared_zero = base_shared()
+    shared_zero["energy_supply_factor"] = Quantity(0.0, "dimensionless")
+
+    r_neutral = fs.compute(t=50.0, stocks=_stocks(), inputs=shared_neutral, ctx=ctx)
+    r_zero = fs.compute(t=50.0, stocks=_stocks(), inputs=shared_zero, ctx=ctx)
+
+    assert r_neutral["d_IC"].magnitude == pytest.approx(
+        r_zero["d_IC"].magnitude
     )

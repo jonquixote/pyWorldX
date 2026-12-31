@@ -1,7 +1,9 @@
 """Micro-Toxin Pollution Module (Phase 1 Task 4).
 
-Endocrine disruptors, POPs, heavy metals. Uses 111.8-year 3rd-order
-cascaded ODE delay. Drives health/mortality/fertility effects.
+Endocrine disruptors, POPs, heavy metals. Uses 116.38-year 3rd-order
+cascaded ODE delay (corrected Nebel 2024 value; intentionally distinct from
+the World3-03 PollutionSector default PPTD=20). Drives health/mortality/
+fertility effects.
 
 Dynamic split (not fixed fraction): Independent sector-specific
 intensity coefficients per industrial activity. As Green Capital
@@ -17,9 +19,8 @@ from pyworldx.core.metadata import EquationSource, ValidationStatus, WORLD7Align
 from pyworldx.core.quantities import Quantity
 from pyworldx.sectors.base import RunContext
 
-
 _TOXIN0 = 1.0          # initial toxin index
-_PPTD = 111.8          # persistent pollution transmission delay (Nebel 2024)
+_PPTD = 116.38         # corrected Nebel 2024 delay (corrigendum DOI: 10.1111/jiec.70042)
 _AI_EWASTE_INTENSITY = 3.5e-4  # AI e-waste intensity (Q55)
 
 
@@ -143,7 +144,7 @@ class PollutionToxinModule:
                 "toxin_fertility_multiplier",
             ],
             "unit_notes": (
-                "3rd-order cascaded delay at 111.8 years (Nebel 2024). "
+                "3rd-order cascaded delay at 116.38 years (corrected Nebel 2024). "
                 "Toxin sources: industrial processes + rare earth extraction. "
                 "pollution_units"
             ),

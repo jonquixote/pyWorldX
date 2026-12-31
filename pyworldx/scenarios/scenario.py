@@ -118,6 +118,9 @@ class Scenario:
     """A named scenario configuration (Section 11.2).
 
     Every override is typed, dated, and recorded in provenance.
+    ``pending_levers`` explicitly names intended mechanisms/parameters that
+    are not implemented yet so conceptual scenarios do not present
+    unsupported levers as active parameter overrides.
     """
 
     name: str
@@ -130,6 +133,7 @@ class Scenario:
     )
     policy_events: list[PolicyEvent] = field(default_factory=list)
     tags: list[str] = field(default_factory=list)
+    pending_levers: list[str] = field(default_factory=list)
 
     def apply_policies(
         self, values: dict[str, float], t: float
@@ -194,21 +198,135 @@ class Scenario:
         )
 
 
-def apply_parameter_overrides(scenario: Scenario, sectors: list[Any]) -> None:
+@dataclass(frozen=True)
+class MissingOverride:
+    """One scenario parameter override that could not be resolved."""
+
+    key: str
+    reason: Literal[
+        "malformed_key", "unknown_sector", "unknown_attribute"
+    ]
+    message: str
+
+
+@dataclass
+class OverrideReport:
+    """Structured result of resolving a scenario's parameter overrides."""
+
+    scenario_name: str
+    applied: dict[str, float] = field(default_factory=dict)
+    missing: list[MissingOverride] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return not self.missing
+
+    @property
+    def missing_keys(self) -> list[str]:
+        return [issue.key for issue in self.missing]
+
+
+class OverrideApplicationError(ValueError):
+    """Raised when strict scenario-override application has unresolved keys."""
+
+    def __init__(
+        self, scenario_name: str, missing: list[MissingOverride]
+    ) -> None:
+        self.scenario_name = scenario_name
+        self.missing = list(missing)
+        details = "; ".join(issue.message for issue in missing)
+        super().__init__(
+            f"Cannot apply parameter overrides for scenario "
+            f"'{scenario_name}': {details}"
+        )
+
+
+def apply_parameter_overrides(
+    scenario: Scenario,
+    sectors: list[Any],
+    *,
+    strict: bool = True,
+) -> OverrideReport:
     """Mutate sector instances in-place with scenario.parameter_overrides.
 
-    Format: "{sector_name}.{attr}" → value
-    Silently skips unknown sectors or attributes.
+    Format: ``"{sector_name}.{attr}" -> value``.
+
+    Unknown sectors, unknown attributes, and malformed keys are never
+    silently skipped. With ``strict=True`` (the default) an
+    :class:`OverrideApplicationError` is raised before any sector is
+    mutated. For deliberate partial-sector callers, ``strict=False``
+    applies the resolvable overrides and returns an :class:`OverrideReport`
+    whose ``missing`` field lists every unresolved key.
     """
-    for dotted_key, value in scenario.parameter_overrides.items():
-        if "." not in dotted_key:
+    sectors_by_name: dict[str, Any] = {}
+    for sector in sectors:
+        name = getattr(sector, "name", None)
+        if isinstance(name, str) and name not in sectors_by_name:
+            sectors_by_name[name] = sector
+
+    pending: list[tuple[str, Any, str, float]] = []
+    missing: list[MissingOverride] = []
+    for key, value in scenario.parameter_overrides.items():
+        if not isinstance(key, str) or "." not in key:
+            missing.append(
+                MissingOverride(
+                    key=str(key),
+                    reason="malformed_key",
+                    message=(
+                        f"override key {key!r} must use "
+                        f"'sector.attribute' format"
+                    ),
+                )
+            )
             continue
-        sector_name, attr = dotted_key.split(".", 1)
-        target = next((s for s in sectors if s.name == sector_name), None)
+        sector_name, attr = key.split(".", 1)
+        if not sector_name or not attr:
+            missing.append(
+                MissingOverride(
+                    key=key,
+                    reason="malformed_key",
+                    message=(
+                        f"override key {key!r} must use "
+                        f"'sector.attribute' format"
+                    ),
+                )
+            )
+            continue
+        target = sectors_by_name.get(sector_name)
         if target is None:
+            missing.append(
+                MissingOverride(
+                    key=key,
+                    reason="unknown_sector",
+                    message=(
+                        f"override {key!r} targets unknown sector "
+                        f"{sector_name!r}"
+                    ),
+                )
+            )
             continue
-        if hasattr(target, attr):
-            setattr(target, attr, value)
+        if not hasattr(target, attr):
+            missing.append(
+                MissingOverride(
+                    key=key,
+                    reason="unknown_attribute",
+                    message=(
+                        f"override {key!r} targets unknown attribute "
+                        f"{attr!r} on sector {sector_name!r}"
+                    ),
+                )
+            )
+            continue
+        pending.append((key, target, attr, value))
+
+    if missing and strict:
+        raise OverrideApplicationError(scenario.name, missing)
+
+    report = OverrideReport(scenario_name=scenario.name, missing=missing)
+    for key, target, attr, value in pending:
+        setattr(target, attr, value)
+        report.applied[key] = value
+    return report
 
 
 # ── Built-in scenarios (Section 11.3) ────────────────────────────────
@@ -258,14 +376,30 @@ def pollution_control_push() -> Scenario:
 
 
 def agricultural_efficiency_push() -> Scenario:
-    """Increase land yield base by 50% via technology."""
+    """Conceptual agricultural yield improvement (lever currently pending).
+
+    The former ``agriculture.land_yield_base`` override predates the
+    canonical World3-03 agriculture rewrite and no longer resolves to a
+    sector attribute. No parameter override is applied until a canonical
+    yield-improvement lever is implemented and tested.
+    """
     return Scenario(
         name="agricultural_efficiency_push",
-        description="Agricultural yield improvement from green revolution",
+        description=(
+            "Conceptual agricultural yield improvement from green "
+            "revolution (pending: no implemented yield lever; no "
+            "parameter override is applied)"
+        ),
         start_year=1900,
         end_year=2100,
-        parameter_overrides={"agriculture.land_yield_base": 900.0},
-        tags=["agriculture", "technology"],
+        parameter_overrides={},
+        pending_levers=[
+            (
+                "agriculture.land_yield_base (legacy base-yield lever; "
+                "not present in canonical AgricultureSector)"
+            )
+        ],
+        tags=["agriculture", "technology", "pending"],
     )
 
 

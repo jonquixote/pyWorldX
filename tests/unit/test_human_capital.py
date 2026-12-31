@@ -3,16 +3,26 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from pyworldx.core.engine import Engine
 from pyworldx.core.quantities import Quantity
-from pyworldx.sectors.base import RunContext
+from pyworldx.sectors.base import (
+    CAPABILITY_HUMAN_CAPITAL,
+    RunContext,
+)
 from pyworldx.sectors.human_capital import HumanCapitalSector
 
 
-def _make_ctx() -> RunContext:
+def _make_ctx(
+    capabilities: frozenset[str] = frozenset(),
+) -> RunContext:
     return RunContext(
-        master_dt=1.0, t_start=0.0, t_end=200.0, shared_state={}
+        master_dt=1.0,
+        t_start=0.0,
+        t_end=200.0,
+        shared_state={},
+        capabilities=capabilities,
     )
 
 
@@ -170,7 +180,9 @@ class TestHumanCapitalIntegration:
         from pyworldx.sectors.capital import CapitalSector
 
         cap = CapitalSector()
-        ctx = _make_ctx()
+        # Cobb-Douglas output is an extension gated on an installed
+        # human-capital provider capability.
+        ctx = _make_ctx(frozenset({CAPABILITY_HUMAN_CAPITAL}))
         stocks = cap.init_stocks(ctx)
         inputs_base = {
             "fcaor": Quantity(0.05, "dimensionless"),
@@ -206,7 +218,45 @@ class TestHumanCapitalIntegration:
         )
 
     def test_h_defaults_to_1_when_not_provided(self) -> None:
-        """Capital sector works when human_capital_multiplier is absent."""
+        """Capital sector uses neutral H=1.0 when the provider omitted it."""
+        from pyworldx.sectors.capital import CapitalSector
+
+        cap = CapitalSector()
+        ctx = _make_ctx(frozenset({CAPABILITY_HUMAN_CAPITAL}))
+        stocks = cap.init_stocks(ctx)
+        inputs = {
+            "fcaor": Quantity(0.05, "dimensionless"),
+            "POP": Quantity(1.65e9, "persons"),
+            "P2": Quantity(7.0e8, "persons"),
+            "P3": Quantity(3.0e8, "persons"),
+            "AL": Quantity(0.9e9, "hectares"),
+            "aiph": Quantity(100.0, "agricultural_input_units"),
+            "food_per_capita": Quantity(
+                300.0, "food_units_per_person"
+            ),
+            "frac_io_to_agriculture": Quantity(0.1, "dimensionless"),
+            "industrial_output_per_capita": Quantity(
+                400.0, "industrial_output_units"
+            ),
+            "service_output_per_capita": Quantity(
+                87.0, "service_output_units"
+            ),
+            "maintenance_ratio": Quantity(1.0, "dimensionless"),
+            # No human_capital_multiplier — defaults to 1.0
+        }
+        out = cap.compute(0.0, stocks, inputs, ctx)
+        inputs_explicit = {
+            **inputs,
+            "human_capital_multiplier": Quantity(1.0, "dimensionless"),
+        }
+        out_explicit = cap.compute(0.0, stocks, inputs_explicit, ctx)
+        assert out["industrial_output"].magnitude > 0
+        assert out["industrial_output"].magnitude == pytest.approx(
+            out_explicit["industrial_output"].magnitude
+        )
+
+    def test_capital_linear_without_human_capital_provider(self) -> None:
+        """Without the provider capability, capital ignores raw H keys."""
         from pyworldx.sectors.capital import CapitalSector
 
         cap = CapitalSector()
@@ -230,11 +280,18 @@ class TestHumanCapitalIntegration:
                 87.0, "service_output_units"
             ),
             "maintenance_ratio": Quantity(1.0, "dimensionless"),
-            # No human_capital_multiplier — should default to 1.0
+            "human_capital_multiplier": Quantity(0.0, "dimensionless"),
         }
-        out = cap.compute(0.0, stocks, inputs, ctx)
-        # Should produce positive IO without error
-        assert out["industrial_output"].magnitude > 0
+        out_zero = cap.compute(0.0, stocks, inputs, ctx)
+        inputs_high = {
+            **inputs,
+            "human_capital_multiplier": Quantity(1.0, "dimensionless"),
+        }
+        out_high = cap.compute(0.0, stocks, inputs_high, ctx)
+        assert out_zero["industrial_output"].magnitude > 0
+        assert out_zero["industrial_output"].magnitude == pytest.approx(
+            out_high["industrial_output"].magnitude
+        )
 
     def test_analytical_h_decay(self) -> None:
         """Isolated H decay approximately matches exponential decay."""

@@ -2,16 +2,15 @@
 
 Tests cover:
   Task 1: depreciation_multiplier φ function + capital sector integration
-  Task 2: pollution PPTD default = 111.8 per Nebel 2024
+  Task 2: pollution PPTD default = 20 (World3-03); Nebel corrected override = 116.38
   Task 3: FIOAA dedup (already tested in test_investment_chain.py)
 """
 from __future__ import annotations
 
 import pytest
 
-from pyworldx.sectors.capital import CapitalSector, depreciation_multiplier
 from pyworldx.core.quantities import Quantity
-
+from pyworldx.sectors.capital import CapitalSector, depreciation_multiplier
 
 # ── Task 1: Nonlinear Depreciation Tests ──────────────────────────────
 
@@ -68,7 +67,6 @@ class TestCapitalDepreciationIntegration:
             "IC": Quantity(2.1e11, "capital_units"),
             "SC": Quantity(1.44e11, "capital_units"),
             "LUFD": Quantity(1.0, "dimensionless"),
-            "IOPCD": Quantity(40.3, "industrial_output_units"),
         }
 
     def test_default_maintenance_ratio_is_1_0(self) -> None:
@@ -118,38 +116,85 @@ class TestCapitalDepreciationIntegration:
 # ── Task 2: PPTD Recalibration Tests ─────────────────────────────────
 
 class TestPPTDRecalibration:
-    """Test that PPTD defaults to 111.8 per Nebel 2024."""
+    """World3-03 defaults to PPTD=20; corrected Nebel override is 116.38."""
 
-    def test_pptd_default_is_111_8(self) -> None:
+    def test_pptd_default_is_world3_20(self) -> None:
         from pyworldx.sectors.pollution import PollutionSector
         sector = PollutionSector()
-        assert sector.pptd == pytest.approx(111.8)
+        assert sector.pptd == pytest.approx(20.0)
 
-    def test_3rd_order_delay_correct(self) -> None:
-        """3-stage cascade uses stage_delay = pptd / 3.0."""
+    def test_3rd_order_delay_unity_gain_in_simulation(self) -> None:
+        """Simulating a constant PPGR converges to PPAPR == PPGR."""
         from pyworldx.sectors.pollution import PollutionSector
-        PollutionSector()
-        expected_stage_delay = 111.8 / 3.0
-        assert expected_stage_delay == pytest.approx(37.2667, rel=1e-3)
 
-    def test_bounds_accommodate_default(self) -> None:
-        """Parameter bounds must contain the new default comfortably."""
+        def simulate(pptd: float) -> float:
+            sector = PollutionSector()
+            sector.pptd = pptd
+            sector.initial_pollution_generation = 0.0
+            sector.initial_ppol = 0.0
+            ctx = type("FakeCtx", (), {"shared_state": {}, "dt": 1.0})()
+            stocks = sector.init_stocks(ctx)  # type: ignore[arg-type]
+            generation = 1.0e6
+            inputs = {
+                "nrur": Quantity(
+                    generation / (0.02 * 0.1 * 10.0), "resource_units"
+                ),
+                "aiph": Quantity(0.0, "agricultural_inputs_per_hectare"),
+                "AL": Quantity(0.0, "hectares"),
+            }
+            dt = 0.25
+            for _ in range(int(800.0 / dt)):
+                out = sector.compute(0.0, stocks, inputs, ctx)  # type: ignore[arg-type]
+                for key in ("PPOL", "PPDL1", "PPDL2", "PPDL3"):
+                    stocks[key] = Quantity(
+                        stocks[key].magnitude
+                        + dt * out[f"d_{key}"].magnitude,
+                        stocks[key].unit,
+                    )
+            return stocks["PPDL3"].magnitude
+
+        assert simulate(20.0) == pytest.approx(1.0e6, rel=1e-3)
+
+    def test_bounds_include_world3_and_nebel_values(self) -> None:
+        """Registry default is World3 20; bounds include corrected Nebel 116.38."""
         from pyworldx.calibration.parameters import build_world3_parameter_registry
         reg = build_world3_parameter_registry()
         entry = reg.lookup("pollution.pptd")
         assert entry is not None
-        assert entry.default == pytest.approx(111.8)
+        assert entry.default == pytest.approx(20.0)
         lo, hi = entry.bounds
-        assert lo <= 111.8 <= hi
-        # Default should not be at the edge — at least 10% margin from bounds
-        margin = (hi - lo) * 0.1
-        assert lo + margin < 111.8 < hi - margin
+        assert lo < entry.default < hi
+        assert lo < 116.38 < hi
 
     def test_pollution_slower_response(self) -> None:
-        """Higher PPTD = slower transmission delay."""
+        """Simulated response with larger PPTD rises more slowly."""
         from pyworldx.sectors.pollution import PollutionSector
-        sector_slow = PollutionSector()
-        sector_slow.pptd = 111.8
-        sector_fast = PollutionSector()
-        sector_fast.pptd = 20.0
-        assert sector_slow.pptd > sector_fast.pptd
+
+        def response_at(pptd: float, years: float) -> float:
+            sector = PollutionSector()
+            sector.pptd = pptd
+            sector.initial_pollution_generation = 0.0
+            sector.initial_ppol = 0.0
+            ctx = type("FakeCtx", (), {"shared_state": {}, "dt": 1.0})()
+            stocks = sector.init_stocks(ctx)  # type: ignore[arg-type]
+            generation = 1.0e6
+            inputs = {
+                "nrur": Quantity(
+                    generation / (0.02 * 0.1 * 10.0), "resource_units"
+                ),
+                "aiph": Quantity(0.0, "agricultural_inputs_per_hectare"),
+                "AL": Quantity(0.0, "hectares"),
+            }
+            dt = 0.25
+            for _ in range(int(years / dt)):
+                out = sector.compute(0.0, stocks, inputs, ctx)  # type: ignore[arg-type]
+                for key in ("PPOL", "PPDL1", "PPDL2", "PPDL3"):
+                    stocks[key] = Quantity(
+                        stocks[key].magnitude
+                        + dt * out[f"d_{key}"].magnitude,
+                        stocks[key].unit,
+                    )
+            return stocks["PPDL3"].magnitude
+
+        assert response_at(116.38, 20.0) < response_at(20.0, 20.0)
+        assert response_at(20.0, 100.0) > response_at(116.38, 100.0)

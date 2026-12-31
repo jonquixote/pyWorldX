@@ -490,4 +490,34 @@ class TestLifeboatingAndAI:
 
     def test_lifeboating_has_parameter_overrides(self) -> None:
         s = lifeboating()
-        assert len(s.parameter_overrides) > 0
+        assert s.parameter_overrides == {
+            "regional_trade.lifeboating_fpc_threshold": 230.0,
+            "regional_trade.debt_gdp_lifeboating_threshold": 1.5,
+        }
+
+    def test_lifeboating_applies_to_actual_regional_trade_sector(self) -> None:
+        from pyworldx.scenarios.scenario import apply_parameter_overrides
+        from pyworldx.sectors.regional_trade import RegionalTradeSector
+
+        sector = RegionalTradeSector()
+        report = apply_parameter_overrides(lifeboating(), [sector])
+        assert report.ok
+        assert sector.lifeboating_fpc_threshold == pytest.approx(230.0)
+        assert sector.debt_gdp_lifeboating_threshold == pytest.approx(1.5)
+
+    def test_ai_entropy_trap_levers_explicitly_pending(self) -> None:
+        s = ai_entropy_trap()
+        assert s.parameter_overrides == {}
+        assert any("frac_io_ai_2050" in lever for lever in s.pending_levers)
+        assert any("ai_co2_intensity" in lever for lever in s.pending_levers)
+        assert any("ai_ewaste_intensity" in lever for lever in s.pending_levers)
+
+    def test_absolute_decoupling_levers_accurate(self) -> None:
+        s = absolute_decoupling()
+        assert s.parameter_overrides == {
+            "capital.resource_elasticity": 0.0,
+            "resources.fcaor_min": 0.05,
+            "resources.fcaor_max": 0.05,
+        }
+        assert any("tnds" in lever.lower() for lever in s.pending_levers)
+        assert any("phosphorus" in lever for lever in s.pending_levers)

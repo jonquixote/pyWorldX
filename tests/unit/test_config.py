@@ -4,10 +4,13 @@ from __future__ import annotations
 
 from pyworldx.config import ModelConfig
 from pyworldx.config.calibration_config import (
-    CrossValidationConfig,
     NEBEL_2023_BOUNDS,
     NEBEL_2023_CALIBRATION_CONFIG,
+    NEBEL_2023_REPRODUCTION_TARGETS,
     NEBEL_2023_TOTAL_NRMSD_BOUND,
+    NEBEL_2023_TOTAL_REPRODUCTION_TARGET,
+    NEBEL_2023_WEIGHTS,
+    CrossValidationConfig,
 )
 from pyworldx.config.ensemble_config import (
     DistributionType,
@@ -50,9 +53,18 @@ class TestCalibrationConfigReExports:
         cfg = NEBEL_2023_CALIBRATION_CONFIG
         assert isinstance(cfg, CrossValidationConfig)
 
+    def test_nebel_reproduction_targets(self) -> None:
+        assert isinstance(NEBEL_2023_REPRODUCTION_TARGETS, dict)
+        assert len(NEBEL_2023_REPRODUCTION_TARGETS) > 0
+        assert isinstance(NEBEL_2023_WEIGHTS, dict)
+        assert len(NEBEL_2023_WEIGHTS) == 8
+
+    def test_nebel_total_reproduction_target(self) -> None:
+        assert isinstance(NEBEL_2023_TOTAL_REPRODUCTION_TARGET, float)
+        assert NEBEL_2023_TOTAL_REPRODUCTION_TARGET > 0
+
     def test_nebel_bounds(self) -> None:
-        assert isinstance(NEBEL_2023_BOUNDS, dict)
-        assert len(NEBEL_2023_BOUNDS) > 0
+        assert NEBEL_2023_BOUNDS is NEBEL_2023_REPRODUCTION_TARGETS
 
     def test_nebel_total_bound(self) -> None:
         assert isinstance(NEBEL_2023_TOTAL_NRMSD_BOUND, float)

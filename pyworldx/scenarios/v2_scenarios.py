@@ -4,13 +4,12 @@
 Each scenario exercises specific feedback loops that don't exist in v1.
 
 All scenarios are Scenario factories that return Scenario objects
-with appropriate parameter_overrides and policy_events.
-
-Note: Some scenarios describe mechanisms that require v2 engine features
-not yet implemented (e.g., energy ceiling toggle, TNDS=0, phosphorus
-recycling control). These scenarios define the conceptual intent and use
-parameter_overrides where possible. Stock destruction and anchored
-supply-multiplier ramps are implemented (engine stock events, 2026-12).
+with appropriate active parameter_overrides and policy_events.
+Parameter overrides are resolved strictly by ``apply_parameter_overrides``;
+mechanisms that are not implemented are recorded in ``pending_levers``
+rather than emitted as silently ignored override keys. Stock destruction
+and anchored supply-multiplier ramps are implemented (engine stock events,
+2026-12).
 """
 
 from __future__ import annotations
@@ -138,44 +137,45 @@ def minsky_nature() -> Scenario:
 
 
 def absolute_decoupling() -> Scenario:
-    """Thermodynamic overrides prove decoupling requires violating physics.
+    """Null-hypothesis stress test for absolute decoupling.
 
-    Per Q22, the full set of overrides is:
-      1. β=0 in Cobb-Douglas (zero resource dependency) — parameter_override ✅
-      2. FCAOR clamped to 0.05 (minimal resource cost) — parameter_override ✅
-      3. 65% Energy Ceiling disabled (unlimited energy) — requires engine support
-      4. TNDS for R&D set to 0 (free innovation) — requires engine support
-      5. 100% Phosphorus Recycling Rate at zero energy cost — requires engine support
+    Implemented levers (verified by tests):
+      1. ``capital.resource_elasticity = 0`` removes resource dependence in
+         the Cobb-Douglas branch only. It has no effect in the six-sector
+         standard run unless a human-capital provider enables that branch
+         (the linear World3-03 output equation does not read it).
+      2. ``resources.fcaor_min = resources.fcaor_max = 0.05`` clamps the
+         computed fraction of capital allocated to resource extraction.
+      3. Anchored policy ramps drive ``supply_multiplier_fossil`` 1→0 and
+         ``supply_multiplier_sustainable`` 1→3 over 200 years (an energy
+         supply stress proxy, not a full "unlimited energy" toggle).
 
-    Result: GDP grows without bound — proving that infinite decoupling
-    is only possible by breaking thermodynamic constraints.
-
-    Overrides 1-3 are implemented: β/FCAOR parameter overrides plus
-    anchored supply-multiplier ramps (fossil → 0, sustainable → 3×).
-    Overrides 4-5 (TNDS=0, phosphorus recycling control) remain pending.
+    Remaining pending levers (moved to ``pending_levers``, not active):
+    TNDS=0 for R&D, 100% phosphorus recycling at zero energy cost, and a
+    65% energy-ceiling toggle. This scenario is a null-hypothesis stress
+    test, not a complete thermodynamic proof.
     """
     return Scenario(
         name="absolute_decoupling",
         description=(
-            "Null hypothesis test: thermodynamic overrides that should "
-            "produce infinite GDP growth, proving absolute decoupling "
-            "requires violating physical laws. "
-            "Implemented: β=0 (Cobb-Douglas), FCAOR clamped to 0.05, "
-            "anchored fossil/sustainable supply ramps. "
-            "Pending: TNDS=0, phosphorus recycling."
+            "Null-hypothesis stress test: resource elasticity 0 in the "
+            "Cobb-Douglas branch only, FCAOR clamped to 0.05, and anchored "
+            "fossil/sustainable supply-multiplier ramps. Pending: TNDS=0, "
+            "phosphorus recycling, and energy-ceiling toggle. Not a "
+            "complete thermodynamic proof."
         ),
         start_year=1900,
         end_year=2200,
         parameter_overrides={
-            # Override 1: β=0 (zero resource dependency in Cobb-Douglas)
+            # Zero resource dependence in the Cobb-Douglas branch only.
             "capital.resource_elasticity": 0.0,
-            # Override 2: FCAOR clamped to 0.05
+            # Clamp FCAOR to 0.05.
             "resources.fcaor_min": 0.05,
             "resources.fcaor_max": 0.05,
         },
         policy_events=[
-            # Override 3 (partial): ramp fossil supply to near-zero by 2100 (t=200)
-            # simulating "unlimited clean energy" by eliminating fossil constraints
+            # Ramp fossil supply to zero by 2100 (t=200) as an energy
+            # ceiling stress proxy.
             PolicyEvent(
                 target="supply_multiplier_fossil",
                 shape=PolicyShape.RAMP,
@@ -184,7 +184,7 @@ def absolute_decoupling() -> Scenario:
                 rate=-1.0 / 200.0,
                 description="Ramp fossil supply multiplier to 0 over 200 years (energy ceiling disabled proxy)",
             ),
-            # Override 3 (complementary): ramp sustainable energy up
+            # Complementary sustainable energy ramp.
             PolicyEvent(
                 target="supply_multiplier_sustainable",
                 shape=PolicyShape.RAMP,
@@ -193,6 +193,11 @@ def absolute_decoupling() -> Scenario:
                 rate=2.0 / 200.0,
                 description="Ramp sustainable energy multiplier to 3× over 200 years (unlimited clean energy)",
             ),
+        ],
+        pending_levers=[
+            "capital.tnds_rnd = 0 (free R&D; no implemented lever)",
+            "phosphorus.phosphorus_recycling_rate = 1.0 at zero energy cost (no implemented lever)",
+            "energy_ceiling_fraction = 0.65 disabled (no implemented toggle; anchored ramps are only a proxy)",
         ],
         tags=["v2", "decoupling", "null_hypothesis"],
     )
@@ -206,26 +211,32 @@ def ai_entropy_trap(
     ai_co2_intensity: float = 0.15,
     ai_ewaste: float = 3.5e-4,
 ) -> Scenario:
-    """AI as entropy trap: scaling AI increases pollution despite efficiency.
+    """Conceptual AI-as-entropy-trap scenario (levers currently pending).
 
-    Tests: AI growth increases pollution peak by ~4% due to energy
-    and e-waste intensity overcoming computational efficiency gains.
+    ``CapitalSector`` and ``PollutionSector`` do not implement AI output
+    allocation, AI CO2 intensity, or AI e-waste intensity. The former
+    parameter override keys were silently skipped; they are now recorded
+    as ``pending_levers`` instead of masquerading as active overrides.
+    Running this scenario currently matches the baseline trajectory.
+    The arguments are retained for API compatibility and record the
+    intended lever values.
     """
     return Scenario(
         name="ai_entropy_trap",
         description=(
-            "AI Growth scenario: 6% of IO allocated to AI by 2050. "
-            "AI acts as entropy trap — energy and e-waste intensity "
-            "overcome efficiency gains, increasing pollution peak by ~4%."
+            "Conceptual AI growth/entropy-trap scenario. No active "
+            "parameter overrides: AI output allocation, AI CO2 intensity, "
+            "and AI e-waste intensity are pending (currently identical to "
+            "baseline)."
         ),
         start_year=1900,
         end_year=2200,
-        parameter_overrides={
-            "capital.frac_io_ai_2050": ai_fraction,
-            "pollution.ai_co2_intensity": ai_co2_intensity,
-            "pollution.ai_ewaste_intensity": ai_ewaste,
-        },
-        tags=["v2", "ai", "entropy_trap"],
+        pending_levers=[
+            f"capital.frac_io_ai_2050={ai_fraction} (no implemented AI allocation)",
+            f"pollution.ai_co2_intensity={ai_co2_intensity} (no implemented AI emissions)",
+            f"pollution.ai_ewaste_intensity={ai_ewaste} (no implemented e-waste generation)",
+        ],
+        tags=["v2", "ai", "entropy_trap", "pending"],
     )
 
 
@@ -295,24 +306,26 @@ def lifeboating(
     fpc_threshold: float = 230.0,
     debt_gdp_threshold: float = 1.5,
 ) -> Scenario:
-    """FPC < 230 or Debt/GDP > 150% → C_scale 1.0→0.0.
+    """Lifeboating when regional FPC < 230 or Debt/GDP > 150%.
 
-    Tests: contagion of collapse across regional network.
-    C_scale drop severs trade linkages between regions.
+    Overrides the actual ``regional_trade`` sector attributes. Active
+    regions sever their trade flows (migration continues) and
+    ``supply_multiplier_regional_trade`` drops to 0.5. There is no
+    separate ``C_scale`` output/attribute in the current sector.
     """
     return Scenario(
         name="lifeboating",
         description=(
-            "Contagious Disintegration / Lifeboating: When FPC drops below "
-            f"{fpc_threshold} or Debt/GDP exceeds {debt_gdp_threshold * 100:.0f}%, "
-            "connectivity scale (C_scale) drops from 1.0 to 0.0, severing "
-            "trade linkages and triggering contagion of collapse."
+            "Contagious Disintegration / Lifeboating: when regional FPC "
+            f"drops below {fpc_threshold} or Debt/GDP exceeds "
+            f"{debt_gdp_threshold * 100:.0f}%, lifeboating activates, "
+            "severing trade linkages while migration continues."
         ),
         start_year=1900,
         end_year=2200,
         parameter_overrides={
-            "regional.fpc_lifeboating_threshold": fpc_threshold,
-            "regional.debt_gdp_lifeboating_threshold": debt_gdp_threshold,
+            "regional_trade.lifeboating_fpc_threshold": fpc_threshold,
+            "regional_trade.debt_gdp_lifeboating_threshold": debt_gdp_threshold,
         },
         tags=["v2", "lifeboating", "contagion"],
     )

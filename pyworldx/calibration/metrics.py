@@ -1,4 +1,4 @@
-"""NRMSD calibration metrics (Section 9.1).
+"""NRMSD calibration metrics following Nebel et al. (2024) Eqs. 1–2.
 
 Three formulations:
 - nrmsd_direct: mean-normalized RMSD for level-compared variables
@@ -14,27 +14,27 @@ import numpy as np
 import pandas as pd
 
 
-def annual_pct_change(series: "pd.Series[float]") -> "pd.Series[float]":
+def annual_pct_change(series: pd.Series[float]) -> pd.Series[float]:
     """Transform to annual percentage change rates.
 
-    Matches Nebel et al. 2023 formulation:
+    Matches the change-rate method described by Nebel et al. (2024):
         100 * (series.diff() / series.shift(1))
     """
     shifted = series.shift(1)
     # Avoid division by zero
     safe_shifted = shifted.replace(0, np.nan)
-    result: "pd.Series[float]" = 100.0 * (series.diff() / safe_shifted)
+    result: pd.Series[float] = 100.0 * (series.diff() / safe_shifted)
     return result
 
 
 def nrmsd_direct(
-    series_true: "pd.Series[float]",
-    series_pred: "pd.Series[float]",
+    series_true: pd.Series[float],
+    series_pred: pd.Series[float],
 ) -> float:
     """Mean-normalized RMSD for level-compared variables.
 
     Used for population, HDI, ecological footprint.
-    Normalization by mean(true) matches Nebel et al. 2023.
+    Normalization by mean(true) matches Nebel et al. (2024).
     """
     true_vals = np.asarray(series_true.values, dtype=np.float64)
     pred_vals = np.asarray(series_pred.values, dtype=np.float64)
@@ -53,8 +53,8 @@ def nrmsd_direct(
 
 
 def nrmsd_change_rate(
-    series_true: "pd.Series[float]",
-    series_pred: "pd.Series[float]",
+    series_true: pd.Series[float],
+    series_pred: pd.Series[float],
 ) -> float:
     """Change-rate NRMSD for rate-compared variables.
 
@@ -104,7 +104,7 @@ def weighted_nrmsd(
 
 @dataclass
 class CrossValidationConfig:
-    """Train/validate split configuration (Section 9.4)."""
+    """Train/validate split configuration."""
 
     train_start: int = 1970
     train_end: int = 2010
@@ -113,7 +113,9 @@ class CrossValidationConfig:
     overfit_threshold: float = 0.20
 
 
-# Named constant for Nebel et al. 2023 reproduction (Section 9.4)
+# Named comparison window for Nebel et al. (2024; online 2023) reproduction.
+# The paper describes the most recent 50 years (30 for service); this repo
+# uses the explicit 1970-2020 inclusive window for the reproduction targets.
 NEBEL_2023_CALIBRATION_CONFIG = CrossValidationConfig(
     train_start=1970,
     train_end=2020,
@@ -123,8 +125,24 @@ NEBEL_2023_CALIBRATION_CONFIG = CrossValidationConfig(
 )
 
 
-# Nebel 2023 NRMSD upper bounds (Section 13.1)
-NEBEL_2023_BOUNDS: dict[str, tuple[float, str]] = {
+# Paper weights (Nebel et al. 2024, Methods 2.2): population 1.0;
+# non-renewables/industrial output/service/pollution 0.5; food/HWI/EF 0.7.
+NEBEL_2023_WEIGHTS: dict[str, float] = {
+    "population": 1.0,
+    "industrial_output": 0.5,
+    "food_per_capita": 0.7,
+    "pollution": 0.5,
+    "nonrenewable_resources": 0.5,
+    "service_per_capita": 0.5,
+    "human_welfare_hdi": 0.7,
+    "ecological_footprint": 0.7,
+}
+
+
+# Values achieved by Nebel et al.'s Recalibration23 scenario (Table 1,
+# rounded to three decimals), with the NRMSD method used per variable.
+# These are empirical reproduction targets, not paper-defined upper bounds.
+NEBEL_2023_REPRODUCTION_TARGETS: dict[str, tuple[float, str]] = {
     "population": (0.019, "direct"),
     "industrial_output": (0.474, "change_rate"),
     "food_per_capita": (1.108, "change_rate"),
@@ -135,7 +153,12 @@ NEBEL_2023_BOUNDS: dict[str, tuple[float, str]] = {
     "ecological_footprint": (0.343, "direct"),
 }
 
-NEBEL_2023_TOTAL_NRMSD_BOUND: float = 0.2719
+NEBEL_2023_TOTAL_REPRODUCTION_TARGET: float = 0.2719
+
+# Legacy names retained as aliases; they refer to reproduction targets, not
+# universal pass/fail bounds.
+NEBEL_2023_BOUNDS = NEBEL_2023_REPRODUCTION_TARGETS
+NEBEL_2023_TOTAL_NRMSD_BOUND = NEBEL_2023_TOTAL_REPRODUCTION_TARGET
 
 
 @dataclass
