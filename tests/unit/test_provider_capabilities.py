@@ -61,6 +61,15 @@ class TestCapabilities:
     def test_detect_capabilities_six_world3_sectors_none(self) -> None:
         assert detect_capabilities(_six_sectors()) == frozenset()
 
+    def test_detect_capabilities_skips_objects_without_callable_writes(
+        self,
+    ) -> None:
+        no_writes = type("NoWrites", (), {})()
+        non_callable = type(
+            "NonCallableWrites", (), {"declares_writes": ("POP",)}
+        )()
+        assert detect_capabilities([no_writes, non_callable]) == frozenset()
+
     def test_detect_capabilities_individual_providers(self) -> None:
         assert detect_capabilities([HumanCapitalSector()]) == frozenset(
             {CAPABILITY_HUMAN_CAPITAL}
@@ -339,6 +348,27 @@ class TestRegistrarProviderSemantics:
         result = registrar.resolve(shared, has_supply_provider=False)
         assert shared["energy_supply_factor"].magnitude == 1.0
         assert not result.ceiling_breached
+
+    def test_no_demands_neutral_factor_only_without_supply_provider(
+        self,
+    ) -> None:
+        registrar = CentralRegistrar(enabled=True)
+        no_provider_shared: dict[str, Quantity] = {}
+        no_provider = registrar.resolve(
+            no_provider_shared, has_supply_provider=False
+        )
+        assert no_provider_shared["energy_supply_factor"].magnitude == 1.0
+        assert no_provider_shared["total_energy_demand_ej"].magnitude == 0.0
+        assert no_provider.total_demand == 0.0
+        assert no_provider.total_supply == 0.0
+
+        provider_shared: dict[str, Quantity] = {}
+        provider = registrar.resolve(
+            provider_shared, has_supply_provider=True
+        )
+        assert "energy_supply_factor" not in provider_shared
+        assert provider_shared["total_energy_demand_ej"].magnitude == 0.0
+        assert provider.total_demand == 0.0
 
     def test_provider_zero_supply_is_genuinely_constrained(self) -> None:
         registrar = CentralRegistrar(enabled=True)

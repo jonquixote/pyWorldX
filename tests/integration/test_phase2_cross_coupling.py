@@ -45,13 +45,15 @@ def test_ghg_forcing_couples_to_pollution_and_temperature(phase2_result: RunResu
     industrial = _traj(phase2_result, "industrial_output")
 
     assert "pollution_generation" in traj
-    # One-step-ahead algebraic recording leaves t=0 before generation is
-    # bootstrapped; from t>=1 forcing follows the sector's CO2 proxy exactly.
+    # Forcing follows the sector's CO2 proxy exactly at every recorded step.
+    # At t=0 the bootstrap may record zero or already-bootstrapped generation
+    # depending on sector ordering (Python hash seed), so do not pin rf[0] to
+    # zero; the per-step identity still must hold.
     expected_rf = 5.35 * np.log(
-        (280.0 + pollution_gen[1:] * 1e-6) / 280.0
+        (280.0 + pollution_gen * 1e-6) / 280.0
     )
-    np.testing.assert_allclose(rf[1:], expected_rf, rtol=1e-12, atol=1e-15)
-    assert rf[0] == pytest.approx(0.0, abs=1e-15)
+    np.testing.assert_allclose(rf, expected_rf, rtol=1e-12, atol=1e-15)
+    assert rf[0] >= 0.0
 
     rf_peak_idx = int(np.argmax(rf))
     temp_peak_idx = int(np.argmax(temp))

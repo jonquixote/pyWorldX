@@ -35,7 +35,10 @@ def test_builtin_scenarios_import() -> None:
 def test_custom_policy_shape_with_fn() -> None:
     """PolicyEvent with CUSTOM shape + custom_fn applies the custom function."""
     from pyworldx.scenarios.scenario import PolicyEvent, PolicyShape
-    fn = lambda baseline, t: baseline * 2.0
+
+    def fn(baseline: float, t: float) -> float:
+        return baseline * 2.0
+
     event = PolicyEvent(target="x", shape=PolicyShape.CUSTOM, t_start=0.0, custom_fn=fn)
     result = event.apply(5.0, 1.0)
     assert abs(result - 10.0) < 1e-10

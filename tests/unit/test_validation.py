@@ -27,6 +27,9 @@ from pyworldx.validation.sector_tests import (
 from pyworldx.validation.world3_reference import (
     NEBEL_REQUIRED_VARIABLES,
     STRUCTURAL_VARIABLE_METHODS,
+    World3ValidationReport,
+    render_empirical_report,
+    render_structural_report,
     validate_against_nebel2023,
     validate_empirical_nebel,
     validate_structural_world3,
@@ -243,6 +246,71 @@ class TestStructuralValidation:
             for note in report.notes
         )
 
+    def test_structural_edge_cases_and_notes_rendering(self) -> None:
+        reference_only = {
+            "population": pd.Series([100.0, 101.0], index=[1970, 1971])
+        }
+        missing_model = validate_structural_world3({}, reference_only)
+        assert missing_model.n_evaluated == 0
+        assert "Missing model output: population" in missing_model.notes
+
+        out_of_window = pd.Series([1.0], index=[1800])
+        empty_window = validate_structural_world3(
+            {"population": out_of_window},
+            {"population": out_of_window},
+        )
+        assert any(
+            note.startswith("No structural reference data for population")
+            for note in empty_window.notes
+        )
+
+        one_point = pd.Series([100.0], index=[1970])
+        two_points = pd.Series([100.0, 102.0], index=[1970, 1971])
+        insufficient = validate_structural_world3(
+            {"population": one_point, "industrial_output": two_points},
+            {"population": one_point, "industrial_output": two_points},
+        )
+        assert any(
+            note.startswith(
+                "Insufficient overlapping structural data for population"
+            )
+            for note in insufficient.notes
+        )
+        assert any(
+            note.startswith(
+                "Insufficient overlapping structural data for "
+                "industrial_output"
+            )
+            for note in insufficient.notes
+        )
+
+        zero_mean = pd.Series([1.0, -1.0], index=[1970, 1971])
+        failed_nrmsd = validate_structural_world3(
+            {"population": zero_mean}, {"population": zero_mean}
+        )
+        assert any(
+            note.startswith("Could not compute NRMSD for population")
+            for note in failed_nrmsd.notes
+        )
+        assert failed_nrmsd.n_evaluated == 0
+
+        finite_true = pd.Series(
+            [1.0, 2.0, 3.0], index=[1970, 1971, 1972]
+        )
+        infinite_pred = pd.Series(
+            [1.0, np.inf, 3.0], index=[1970, 1971, 1972]
+        )
+        non_finite = validate_structural_world3(
+            {"population": infinite_pred}, {"population": finite_true}
+        )
+        assert "Non-finite NRMSD for population" in non_finite.notes
+        assert non_finite.n_evaluated == 0
+
+        text = render_structural_report(missing_model)
+        assert "Mean structural NRMSD: n/a" in text
+        assert "## Notes" in text
+        assert "- Missing model output: population" in text
+
 
 class TestEmpiricalNebelValidation:
     def test_paper_weights_match_publication(self) -> None:
@@ -392,3 +460,67 @@ class TestEmpiricalNebelValidation:
         weights["population"] = 0.0
         with pytest.raises(ValueError, match="positive"):
             validate_empirical_nebel(model, historical, weights=weights)
+
+    def test_legacy_aliases_and_report_rendering_branches(self) -> None:
+        model, historical = _synthetic_empirical_dataset(_SYNTHETIC_SCORES)
+        report = validate_empirical_nebel(model, historical)
+        assert report.total_bound == report.total_reproduction_target
+        for result in report.variable_results:
+            assert result.upper_bound == result.reproduction_target
+
+        summary = render_empirical_report(report)
+        assert "Weighted NRMSD: 0.0402" in summary
+        assert "- Overall passed (within reproduction target): True" in summary
+        assert "| population | 0.0100 |" in summary
+        assert "| within_target | True |" in summary
+        assert "## Notes" not in summary
+
+        missing = validate_empirical_nebel({}, {})
+        missing_summary = render_empirical_report(missing)
+        assert "Weighted NRMSD: n/a (insufficient data)" in missing_summary
+        assert "| population | n/a |" in missing_summary
+        assert "| missing_empirical | n/a |" in missing_summary
+        assert "## Notes" in missing_summary
+
+        empty = World3ValidationReport(config=CrossValidationConfig())
+        empty_summary = render_empirical_report(empty)
+        assert "Variables evaluated: 0/0" in empty_summary
+        assert "| variable | nrmsd | reproduction_target |" in empty_summary
+        assert "## Notes" not in empty_summary
+
+    def test_nrmsd_exception_and_non_finite_are_not_evaluable(self) -> None:
+        model, historical = _synthetic_empirical_dataset(_SYNTHETIC_SCORES)
+        flat_years = np.arange(1970, 1975)
+        flat = pd.Series([100.0] * len(flat_years), index=flat_years)
+        model["industrial_output"] = flat
+        historical["industrial_output"] = flat.copy()
+        failed = validate_empirical_nebel(model, historical)
+        failed_result = next(
+            r
+            for r in failed.variable_results
+            if r.variable == "industrial_output"
+        )
+        assert failed_result.status == "not_evaluable"
+        assert failed_result.nrmsd is None
+        assert failed_result.passed is None
+        assert any(
+            "Could not compute NRMSD for industrial_output" in note
+            for note in failed.notes
+        )
+        assert failed.status == "insufficient_data"
+        assert failed.weighted_nrmsd is None
+
+        model2, historical2 = _synthetic_empirical_dataset(_SYNTHETIC_SCORES)
+        model2["population"] = pd.Series(
+            [100.0, np.inf, 100.0], index=np.arange(1970, 1973)
+        )
+        non_finite = validate_empirical_nebel(model2, historical2)
+        non_finite_result = next(
+            r
+            for r in non_finite.variable_results
+            if r.variable == "population"
+        )
+        assert non_finite_result.status == "not_evaluable"
+        assert non_finite_result.nrmsd is None
+        assert "Non-finite NRMSD for population" in non_finite.notes
+        assert non_finite.status == "insufficient_data"

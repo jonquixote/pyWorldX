@@ -178,6 +178,50 @@ class TestApplyParameterOverrides:
                 _scenario(no_dot_key=2.0), [_DummySector()]
             )
 
+    def test_empty_sector_or_attribute_part_is_malformed(self) -> None:
+        sector = _DummySector()
+        with pytest.raises(
+            OverrideApplicationError, match="sector.attribute"
+        ) as exc_info:
+            apply_parameter_overrides(
+                _scenario(**{".value": 2.0}), [sector]
+            )
+        assert exc_info.value.missing[0].reason == "malformed_key"
+        assert sector.value == 1.0
+
+        with pytest.raises(
+            OverrideApplicationError, match="sector.attribute"
+        ) as exc_info:
+            apply_parameter_overrides(
+                _scenario(**{"sector.": 2.0}), [sector]
+            )
+        assert exc_info.value.missing[0].reason == "malformed_key"
+        assert sector.value == 1.0
+
+    def test_sector_registry_ignores_unnamed_and_duplicate_names(self) -> None:
+        first = _DummySector(value=1.0)
+        duplicate = _DummySector(value=5.0)
+        unnamed = type("UnnamedSector", (), {"value": 9.0})()
+        report = apply_parameter_overrides(
+            _scenario(**{"sector.value": 2.0}),
+            [unnamed, first, duplicate],
+        )
+        assert report.applied == {"sector.value": 2.0}
+        assert first.value == 2.0
+        assert duplicate.value == 5.0
+        assert unnamed.value == 9.0
+
+        non_string_name = type(
+            "NumericNameSector", (), {"name": 7, "value": 3.0}
+        )()
+        report = apply_parameter_overrides(
+            _scenario(**{"sector.value": 4.0}),
+            [non_string_name, first],
+        )
+        assert report.applied == {"sector.value": 4.0}
+        assert first.value == 4.0
+        assert non_string_name.value == 3.0
+
     def test_non_strict_returns_structured_report(self) -> None:
         sector = _DummySector()
         scenario = _scenario(
